@@ -442,7 +442,7 @@ impl<'a> ExclusiveRun<'a> {
         let nodes: FxHashSet<WireId> = tiles
             .into_iter()
             .flat_map(|tile| {
-                (0..chipdb.tile_type(tile).wires.get().len())
+                (0..chipdb.num_wires_in_tile(tile))
                     .map(move |index| chipdb.canonical_wire(WireId::new(tile, index as i32)))
             })
             .collect();

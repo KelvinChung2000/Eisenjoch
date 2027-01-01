@@ -177,7 +177,7 @@ fn driven_const_value(ctx: &Context, net: NetId) -> Result<i32, PackerError> {
         })
     })?;
     let chipdb = ctx.chipdb();
-    match chipdb.wire_info(wire).const_value {
+    match chipdb.wire_constant(wire) {
         0 => Err(PackerError::Generic(format!(
             "Constant net {net_name} is driven onto wire {}, which has no const_value.",
             chipdb.wire_name(wire)
@@ -200,7 +200,7 @@ fn reaches_constant_locally(ctx: &Context, pin: CellPin, const_id: i32) -> bool 
     candidates.into_iter().all(|wire| {
         wire.is_some_and(|wire| {
             graph.uphill_of(wire).any(|arc| {
-                let source = chipdb.wire_info(graph.wire(arc.node)).const_value;
+                let source = chipdb.wire_constant(graph.wire(arc.node));
                 chipdb.constid_canon(source) == const_id
             })
         })
@@ -491,7 +491,7 @@ fn pin_names(ctx: &Context, logic: &LogicCell) -> FxHashSet<IdString> {
     let bel = bel
         .first()
         .expect("the device section checked that the BEL exists");
-    let pins = chipdb.bel_info(*bel).pins.get().iter();
+    let pins = chipdb.bel_pins(*bel).iter();
     pins.map(|pin| IdString(pin.name())).collect()
 }
 

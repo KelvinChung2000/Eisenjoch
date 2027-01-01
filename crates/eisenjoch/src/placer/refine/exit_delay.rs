@@ -46,7 +46,7 @@ impl TileSitePips {
         let device_tile = ctx.device().tile(chipdb, tile);
         let mut downhill: FxHashMap<i32, Vec<SitePip>> = FxHashMap::default();
         let mut exits = FxHashSet::default();
-        for (index, info) in (0..).zip(chipdb.tile_type(tile).pips.get()) {
+        for (index, info) in (0..).zip(chipdb.pips_of_type(chipdb.tile_type_index(tile))) {
             match device_tile.pip_class(index) {
                 PipClass::SiteExit => {
                     exits.insert(info.src_wire);
@@ -179,7 +179,7 @@ impl ExitDelays {
 
 fn tile_exits(ctx: &Context, tile: i32, pips: &TileSitePips) -> Box<[BelExits]> {
     let chipdb = ctx.chipdb();
-    let bels = chipdb.tile_type(tile).bels.get();
+    let bels = chipdb.bels_of_type(chipdb.tile_type_index(tile));
     let pin_id = |constid: i32| {
         ctx.id(chipdb
             .constid_str(constid)
@@ -246,7 +246,7 @@ fn lut_outputs(ctx: &Context, tile: i32) -> impl Iterator<Item = [i32; 2]> + '_ 
     let chipdb = ctx.chipdb();
     let device = ctx.device();
     let facts = device.tile(chipdb, tile);
-    let bels = chipdb.tile_type(tile).bels.get();
+    let bels = chipdb.bels_of_type(chipdb.tile_type_index(tile));
     let output = |bel: i32, name: Option<IdString>| {
         let mut pins = bels[bel as usize].pins.get().iter();
         pins.find(|pin| Some(IdString(pin.name())) == name)

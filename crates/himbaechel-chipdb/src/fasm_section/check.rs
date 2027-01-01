@@ -1,3 +1,4 @@
+use crate::chipdb::RawRecords;
 use rustc_hash::{FxBuildHasher, FxHashSet};
 
 use super::records::{

@@ -46,9 +46,7 @@ impl BelPins {
 
 fn pins_of(ctx: &Context, bel_type: IdString) -> FxHashSet<i32> {
     let bels = ctx.bels_valid_for_cell_type(bel_type);
-    let pins = bels
-        .first()
-        .map(|&bel| ctx.chipdb().bel_info(bel).pins.get());
+    let pins = bels.first().map(|&bel| ctx.chipdb().bel_pins(bel));
     pins.into_iter().flatten().map(|pin| pin.name()).collect()
 }
 

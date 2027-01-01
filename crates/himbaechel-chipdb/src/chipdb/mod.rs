@@ -9,8 +9,10 @@ mod load;
 mod names;
 mod pads;
 mod pod;
+mod records;
 mod relptr;
 pub(crate) mod relwriter;
+mod tiles;
 pub(crate) mod validate;
 mod version;
 mod xilinx;
@@ -28,6 +30,7 @@ pub use pod::{
     PartNumberPod, PipDataPod, PipTimingPod, RelNodeRefPod, RelTileWireRefPod, SpeedGradePod,
     TileInstPod, TileRoutingShapePod, TileTypePod, TileWireDataPod, TimingValue, WireToNodePod,
 };
+pub use records::RawRecords;
 pub use relptr::{RelPtr, RelSlice};
 pub use relwriter::RelRangeError;
 pub use validate::{Fault, FieldPath, PathSegment};

@@ -69,7 +69,7 @@ impl ControlSets {
             .first()
             .ok_or_else(|| unsupported(format!("the chip has no {} BEL", ctx.name_of(ff))))?;
         let tile_type = chipdb.tile_type_index(sample.tile());
-        let bels = chipdb.tile_type_by_index(tile_type).bels.get();
+        let bels = chipdb.bels_of_type(tile_type);
         let is_ff = |bel: i32| bels[bel as usize].bel_type() == ff.index();
         let mut control_pins = Vec::new();
         let mut sharing_ffs = Vec::new();

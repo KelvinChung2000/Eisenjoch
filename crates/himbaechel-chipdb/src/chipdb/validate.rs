@@ -13,7 +13,7 @@ use super::pod::{
     TileRoutingShapePod, TileTypePod, TileWireDataPod,
 };
 use super::relptr::{RelPtr, RelSlice};
-use super::{ChipDb, ChipDbError, FormatVersion, CHIPDB_MAGIC};
+use super::{ChipDb, ChipDbError, FormatVersion, RawRecords, CHIPDB_MAGIC};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PathSegment {

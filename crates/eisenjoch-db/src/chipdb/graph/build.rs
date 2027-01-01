@@ -3,7 +3,7 @@ use std::ops::Range;
 use std::sync::Mutex;
 
 use himbaechel_chipdb::chipdb::{
-    ChipDb as ReaderChipDb, RelNodeRefPod, TileInstPod, TileTypePod, TileWireDataPod,
+    ChipDb as ReaderChipDb, RawRecords, RelNodeRefPod, TileInstPod, TileTypePod, TileWireDataPod,
 };
 use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 

@@ -179,7 +179,7 @@ impl SharedWireRules {
 }
 
 fn tile_type_rules(ctx: &Context, tile_type: i32) -> Vec<BelRule> {
-    let bels = ctx.chipdb().tile_type_by_index(tile_type).bels.get();
+    let bels = ctx.chipdb().bels_of_type(tile_type);
     let tile = TileBels { ctx, bels };
     let mut rules: Vec<BelRule> = (0..bels.len() as i32)
         .map(|bel| BelRule::new(tile, bel))

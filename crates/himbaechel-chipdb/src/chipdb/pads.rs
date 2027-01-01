@@ -1,4 +1,4 @@
-use super::{BelDataPod, ChipDb};
+use super::{BelDataPod, ChipDb, RawRecords};
 use crate::netlist::PortType;
 
 /// A package pad. It has one BEL for each variant of its site, and a design can put the pad

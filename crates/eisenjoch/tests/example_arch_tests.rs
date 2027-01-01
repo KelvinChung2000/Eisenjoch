@@ -3,10 +3,11 @@
 
 mod common;
 
+use eisenjoch::chipdb::testutil::{RawRecords, TileTypePod, TileWireDataPod};
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
-use eisenjoch::chipdb::{BelId, BelPinPod, ChipDb, PipArc, TileTypePod};
+use eisenjoch::chipdb::{BelId, BelPinPod, ChipDb, PipArc};
 use eisenjoch::common::{ClockEdge, PlaceStrength};
 use eisenjoch::context::{BelPin, Context};
 use eisenjoch::netlist::CellId;
@@ -33,7 +34,7 @@ fn find_tile(chipdb: &ChipDb, tile_type: &str) -> i32 {
         .unwrap_or_else(|| panic!("should find a {tile_type} tile"))
 }
 
-fn tile_wire_name<'a>(chipdb: &'a ChipDb, wire: &eisenjoch::chipdb::TileWireDataPod) -> &'a str {
+fn tile_wire_name<'a>(chipdb: &'a ChipDb, wire: &TileWireDataPod) -> &'a str {
     let name_id: i32 = unsafe { read_packed!(*wire, name) };
     chipdb.constid_str(name_id).unwrap_or("<unknown>")
 }

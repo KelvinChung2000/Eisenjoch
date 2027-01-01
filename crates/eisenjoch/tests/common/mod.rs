@@ -5,6 +5,7 @@ use eisenjoch::chipdb::fasm_section::{
     with_fasm_section, FasmSection, Feature, Pin, PinDirection, Pip, PipKind, Site, Tile, TileType,
 };
 use eisenjoch::chipdb::testutil::make_test_chipdb;
+use eisenjoch::chipdb::testutil::RawRecords;
 use eisenjoch::chipdb::{parse_constids_inc, BelId, ChipDb, PipId};
 use eisenjoch::common::PlaceStrength;
 use eisenjoch::context::Context;

@@ -83,7 +83,7 @@ pub fn compute_tile_capacities(ctx: &Context) -> EdgeGrids {
     let chipdb = ctx.chipdb();
     let width = chipdb.width();
     let capacity = |tile| {
-        let wires = chipdb.tile_type(tile).wires.get().len() as f64;
+        let wires = chipdb.num_wires_in_tile(tile) as f64;
         (wires / WIRES_PER_EDGE_TRACK).max(1.0)
     };
     let capacities: TileGrid = (0..chipdb.height())

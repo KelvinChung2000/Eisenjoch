@@ -89,12 +89,12 @@ fn io_kind(ctx: &Context, cell: &CellInfo) -> Option<IoKind> {
 
 /// Whether `cell` sits on a port buffer of the device and its pad has a net.
 fn is_on_port_buffer(ctx: &Context, cell: &CellInfo) -> bool {
-    let Some(bel) = cell.bel.map(|bel| ctx.chipdb().bel_info(bel)) else {
+    let Some(bel) = cell.bel else {
         return false;
     };
     let buffer = ctx.device().port_buffer().map(IdString::index);
-    let mut pads = bel.pins.get().iter();
-    buffer == Some(bel.bel_type())
+    let mut pads = ctx.chipdb().bel_pins(bel).iter();
+    buffer == Some(ctx.chipdb().bel_type_id(bel))
         && pads.any(|pin| {
             let port = IdString(pin.name());
             pin.dir() == PortType::InOut as i32 && cell.port_net(port).is_some()

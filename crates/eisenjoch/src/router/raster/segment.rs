@@ -144,7 +144,7 @@ fn representative_wire_in_tile(chipdb: &ChipDb, tile: i32) -> Option<WireId> {
             .filter(|arc| chipdb.pip_dst_tile_wire(arc.pip) == wire)
             .count()
     };
-    (0..chipdb.tile_type(tile).wires.get().len())
+    (0..chipdb.num_wires_in_tile(tile))
         .map(|index| WireId::new(tile, index as i32))
         .min_by_key(|wire| Reverse(drivers(wire)))
         .map(|wire| chipdb.canonical_wire(wire))

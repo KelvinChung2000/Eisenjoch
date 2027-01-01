@@ -3,7 +3,7 @@
 use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned};
 
 use super::validate::Fault;
-use super::{BelDataPod, ChipDb, ChipDbError, RelSlice};
+use super::{BelDataPod, ChipDb, ChipDbError, RawRecords, RelSlice};
 
 pub const XILINX_UARCH: &str = "xilinx";
 

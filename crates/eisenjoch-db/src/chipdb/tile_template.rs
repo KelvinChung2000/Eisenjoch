@@ -4,7 +4,7 @@
 use rustc_hash::FxHashMap;
 
 use super::ChipDb;
-use himbaechel_chipdb::chipdb::NodeShapePod;
+use himbaechel_chipdb::chipdb::{NodeShapePod, RawRecords};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[repr(u8)]

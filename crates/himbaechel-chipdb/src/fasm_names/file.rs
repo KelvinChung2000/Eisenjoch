@@ -1,3 +1,4 @@
+use crate::chipdb::RawRecords;
 use indexmap::IndexMap;
 use rustc_hash::FxHashSet;
 use serde::Deserialize;

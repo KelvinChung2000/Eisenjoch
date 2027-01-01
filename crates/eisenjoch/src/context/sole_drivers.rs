@@ -21,7 +21,7 @@ impl SoleDriverRules {
         let chipdb = ctx.chipdb();
         let mut by_driver: FxHashMap<WireId, Vec<BelPin>> = FxHashMap::default();
         for bel in chipdb.bels() {
-            for pin in chipdb.bel_info(bel).pins.get() {
+            for pin in chipdb.bel_pins(bel) {
                 let name = chipdb
                     .constid_str(pin.name())
                     .expect("a BEL pin names a valid constid");
@@ -73,7 +73,7 @@ fn sole_drivers(ctx: &Context, wire: WireId) -> Vec<WireId> {
         let mut drivers = graph
             .uphill_of(wire)
             .map(|arc| graph.wire(arc.node))
-            .filter(|&driver| chipdb.wire_info(driver).const_value == 0);
+            .filter(|&driver| chipdb.wire_constant(driver) == 0);
         let first = drivers.next()?;
         drivers.all(|driver| driver == first).then_some(first)
     };
@@ -93,6 +93,6 @@ fn routed_net(ctx: &Context, cell: CellId, port: IdString) -> Option<NetId> {
     let driver = ctx.net(net).driver_cell_port()?;
     let is_constant = ctx
         .cell_pin_wire(driver)
-        .is_ok_and(|wire| ctx.chipdb().wire_info(wire).const_value != 0);
+        .is_ok_and(|wire| ctx.chipdb().wire_constant(wire) != 0);
     (!is_constant).then_some(net)
 }

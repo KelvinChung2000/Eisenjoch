@@ -18,22 +18,26 @@ pub(crate) enum Direction {
 /// connection.
 pub(crate) fn meets_general_routing(ctx: &Context, wire: WireId, direction: Direction) -> bool {
     let chipdb = ctx.chipdb();
+    let graph = chipdb.routing_graph();
     let start = chipdb.canonical_wire(wire);
     let mut seen = FxHashSet::from_iter([start]);
     let mut open = vec![start];
     while let Some(wire) = open.pop() {
         let mut visit = |next: WireId| {
-            let next = chipdb.canonical_wire(next);
             if seen.insert(next) {
                 open.push(next);
             }
         };
         match direction {
             Direction::Uphill => {
-                chipdb.pips_uphill_cb(wire, |pip| visit(chipdb.pip_src_wire(pip)));
+                graph
+                    .uphill_of(wire)
+                    .for_each(|arc| visit(graph.wire(arc.node)));
             }
             Direction::Downhill => {
-                chipdb.pips_downhill_cb(wire, |pip| visit(chipdb.pip_dst_wire(pip)));
+                graph
+                    .downhill_of(wire)
+                    .for_each(|arc| visit(graph.wire(arc.node)));
             }
         }
         if seen.len() > MOST_DEDICATED_WIRES {

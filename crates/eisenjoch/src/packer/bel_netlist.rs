@@ -128,7 +128,7 @@ fn two_way_pins(ctx: &Context) -> FxHashSet<(IdString, IdString)> {
     let mut two_way = FxHashSet::default();
     for cell_type in cell_types {
         for &bel in ctx.bels_valid_for_cell_type(cell_type).iter() {
-            let pins = chipdb.bel_info(bel).pins.get().iter();
+            let pins = chipdb.bel_pins(bel).iter();
             let pins = pins.filter(|pin| pin.dir() == PIN_DIR_INOUT);
             two_way.extend(pins.map(|pin| (cell_type, IdString(pin.name()))));
         }

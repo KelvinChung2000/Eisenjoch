@@ -221,7 +221,7 @@ fn bind_keeping_tiles_valid(ctx: &mut Context, members: &[(CellId, BelId)]) -> b
 }
 
 fn tile_is_valid(ctx: &Context, tile: i32) -> bool {
-    (0..ctx.chipdb().tile_type(tile).bels.get().len())
+    (0..ctx.chipdb().num_bels_in_tile(tile))
         .map(|index| BelId::new(tile, index as i32))
         .filter(|&bel| !ctx.bel(bel).is_available())
         .all(|bel| ctx.is_bel_location_valid(bel))

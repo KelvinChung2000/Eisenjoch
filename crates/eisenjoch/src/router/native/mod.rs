@@ -234,7 +234,7 @@ fn import(
         let pip = PipId::new(tile.parse()?, index.parse()?);
         ensure!(
             (0..db.num_tiles()).contains(&pip.tile())
-                && (0..db.tile_type(pip.tile()).pips.get().len() as i32).contains(&pip.index()),
+                && (0..db.num_pips_in_tile(pip.tile()) as i32).contains(&pip.index()),
             "unknown pip {parent}"
         );
         let dst = db.pip_dst_wire(pip);

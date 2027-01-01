@@ -1,6 +1,7 @@
 //! Synthetic chip databases for tests.
 
 pub use himbaechel_chipdb::chipdb::testutil::{PipRc, SyntheticChipDbBuilder, SyntheticWireRc};
+pub use himbaechel_chipdb::chipdb::{RawRecords, TileTypePod, TileWireDataPod};
 
 use super::ChipDb;
 

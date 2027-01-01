@@ -244,7 +244,7 @@ pub fn collect_sink_wires(ctx: &Context, net_idx: NetId) -> Result<Vec<WireId>, 
 
 /// Nonzero when the driver wire is a constant (GND/VCC) wire.
 pub fn source_wire_const_value(ctx: &Context, source_wire: WireId) -> i32 {
-    ctx.chipdb().wire_info(source_wire).const_value
+    ctx.chipdb().wire_constant(source_wire)
 }
 
 /// The value of the constant net `net`, or `None` for a net whose driver wire is not tied.

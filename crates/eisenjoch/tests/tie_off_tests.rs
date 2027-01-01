@@ -1,6 +1,7 @@
 mod common;
 
 use common::{add_cell, add_net, sink};
+use eisenjoch::chipdb::testutil::RawRecords;
 
 use eisenjoch::chipdb::{ChipDb, WireId};
 use eisenjoch::common::PlaceStrength;

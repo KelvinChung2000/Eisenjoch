@@ -63,7 +63,7 @@ impl ModeRules {
         let tile = bel.tile();
         let place = (ctx.chipdb().tile_type_index(tile), bel.index());
         let mut pins = self.pins.get(&place).into_iter().flatten();
-        let all = 0..ctx.chipdb().tile_type(tile).bels.get().len() as i32;
+        let all = 0..ctx.chipdb().num_bels_in_tile(tile) as i32;
         agree(
             ctx,
             bel,

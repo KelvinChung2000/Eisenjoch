@@ -150,8 +150,7 @@ impl Context {
 
     /// The packages that the chip database lists, in its order.
     pub fn package_names(&self) -> impl Iterator<Item = &str> {
-        let packages = self.chipdb.chip_info().packages.get().iter();
-        packages.filter_map(|package| self.chipdb.constid_str(package.name))
+        self.chipdb.package_names()
     }
 
     /// Keep `bel` out of every bucket, so no placer chooses it. Explicit bindings still reach it.
@@ -165,14 +164,11 @@ impl Context {
     }
 
     pub fn populate_bel_buckets(&mut self) {
-        let chip_info = self.chipdb.chip_info();
-        let tile_insts = chip_info.tile_insts.get();
-
         let mut lists: Vec<(IdString, Vec<BelId>)> = Vec::new();
         let mut list_of: FxHashMap<IdString, usize> = FxHashMap::default();
         let lists_of_type: Vec<Vec<usize>> = (0..self.chipdb.num_tile_types() as i32)
             .map(|tile_type| {
-                let bels = self.chipdb.tile_type_by_index(tile_type).bels.get().iter();
+                let bels = self.chipdb.bels_of_type(tile_type).iter();
                 bels.map(|bel| {
                     let bucket = self
                         .id_pool
@@ -193,8 +189,9 @@ impl Context {
                     .as_ref()
                     .is_none_or(|package| package.admits(&self.chipdb, bel))
         };
-        for (tile, inst) in (0..).zip(tile_insts) {
-            for (index, &list) in (0..).zip(&lists_of_type[inst.tile_type as usize]) {
+        for tile in 0..self.chipdb.num_tiles() {
+            let lists_of_bels = &lists_of_type[self.chipdb.tile_type_index(tile) as usize];
+            for (index, &list) in (0..).zip(lists_of_bels) {
                 let bel = BelId::new(tile, index);
                 if admitted(bel) {
                     lists[list].1.push(bel);

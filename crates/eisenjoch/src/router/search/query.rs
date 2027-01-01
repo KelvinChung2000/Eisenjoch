@@ -32,7 +32,7 @@ fn driver_class_for_net(
     let known_class = |lookahead: &Lookahead| {
         let driver = ctx.net(net).driver_cell_port()?;
         let bel = ctx.cell(driver.cell).bel()?;
-        lookahead.class_for_bel_type(ctx.chipdb().bel_info(bel.id()).bel_type())
+        lookahead.class_for_bel_type(ctx.chipdb().bel_type_id(bel.id()))
     };
     lookahead.and_then(known_class).unwrap_or(UNKNOWN_CLASS)
 }

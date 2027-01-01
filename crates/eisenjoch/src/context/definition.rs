@@ -63,7 +63,7 @@ pub type ArchValidityCheck = Arc<dyn Fn(&Context, BelId) -> bool + Send + Sync>;
 impl Context {
     pub fn new(chipdb: ChipDb) -> Self {
         let bels_per_tile: Vec<usize> = (0..chipdb.num_tiles())
-            .map(|tile| chipdb.tile_type(tile).bels.get().len())
+            .map(|tile| chipdb.num_bels_in_tile(tile))
             .collect();
         let bel_to_cell = TileSlotMap::with_fill(&bels_per_tile, None);
         let id_pool = chipdb_id_pool(&chipdb);

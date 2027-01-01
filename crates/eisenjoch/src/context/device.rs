@@ -7,7 +7,7 @@ use super::dedicated_wires::Direction;
 use super::luts::{LutPorts, LutRole};
 use super::Context;
 use crate::chipdb::device_section::{self, Contexts, LogicCell};
-use crate::chipdb::{BelDataPod, BelId, ChipDb, PackageError, PipId, TileTypePod, WireId};
+use crate::chipdb::{BelDataPod, BelId, ChipDb, PackageError, PipDataPod, PipId, WireId};
 use crate::common::{IdString, IdStringPool};
 use crate::netlist::{CellId, PortType};
 
@@ -250,10 +250,10 @@ impl Device {
             .collect();
         let tile_types: Box<[DeviceTile]> = (0..chipdb.num_tile_types() as u32)
             .map(|index| {
-                let chip = chipdb.tile_type_by_index(index as i32);
                 TileReader {
                     names,
-                    chip,
+                    chip_bels: chipdb.bels_of_type(index as i32),
+                    chip_pips: chipdb.pips_of_type(index as i32),
                     luts: &luts,
                     registers: &registers,
                 }
@@ -413,7 +413,7 @@ fn register_types(chipdb: &ChipDb) -> FxHashSet<IdString> {
     let mut registers: FxHashSet<i32> = clocked.map(|cell| cell.type_variant).collect();
     let mut present = FxHashSet::default();
     for tile_type in 0..chipdb.num_tile_types() as i32 {
-        for bel in chipdb.tile_type_by_index(tile_type).bels.get() {
+        for bel in chipdb.bels_of_type(tile_type) {
             let outputs = bel.pins.get().iter().filter(|pin| is_output(pin.dir()));
             present.insert(bel.bel_type());
             if outputs.count() != 1 {
@@ -429,16 +429,15 @@ fn constant_drivers(names: Names<'_>, tiles: &[DeviceTile]) -> Box<[ConstantDriv
     let chipdb = names.chipdb;
     let mut drivers = Vec::new();
     for (tile_type, tile) in (0..).zip(tiles) {
-        let tile_type = chipdb.tile_type_by_index(tile_type);
-        let wires = tile_type.wires.get();
-        for bel in tile_type.bels.get() {
+        let constants: Vec<i32> = chipdb.wire_constants_of_type(tile_type).collect();
+        for bel in chipdb.bels_of_type(tile_type) {
             let [pin] = bel.pins.get() else {
                 continue;
             };
             if tile.site_wires.get(pin.wire()).is_some() {
                 continue;
             }
-            let value = chipdb.constid_str(wires[pin.wire() as usize].const_value);
+            let value = chipdb.constid_str(constants[pin.wire() as usize]);
             let value = value.and_then(Constant::of_value);
             if let Some(value) = value.filter(|_| is_output(pin.dir())) {
                 let driver = ConstantDriver {
@@ -458,10 +457,7 @@ fn constant_drivers(names: Names<'_>, tiles: &[DeviceTile]) -> Box<[ConstantDriv
 /// The first BEL type with a two-way pin that has an input and an output to the fabric too.
 fn port_buffer(names: Names<'_>) -> Option<IdString> {
     let tile_types = 0..names.chipdb.num_tile_types() as i32;
-    let mut bels = tile_types.flat_map(|index| {
-        let tile_type = names.chipdb.tile_type_by_index(index);
-        tile_type.bels.get()
-    });
+    let mut bels = tile_types.flat_map(|index| names.chipdb.bels_of_type(index));
     let buffer = bels.find(|bel| {
         let has = |direction: PortType| {
             let mut pins = bel.pins.get().iter();
@@ -482,14 +478,15 @@ fn is_input(direction: i32) -> bool {
 
 struct TileReader<'a> {
     names: Names<'a>,
-    chip: &'a TileTypePod,
+    chip_bels: &'a [BelDataPod],
+    chip_pips: &'a [PipDataPod],
     luts: &'a [LutPorts],
     registers: &'a FxHashSet<IdString>,
 }
 
 impl TileReader<'_> {
     fn read(&self, facts: Option<&device_section::TileType>) -> DeviceTile {
-        let bels = self.chip.bels.get();
+        let bels = self.chip_bels;
         let mut luts: Vec<Option<LutBel>> = bels.iter().map(|bel| self.lut_bel(bel)).collect();
         let Some(facts) = facts else {
             self.pair_up(&mut luts, &SiteWires::default());
@@ -503,7 +500,7 @@ impl TileReader<'_> {
         };
         let pips = self.pip_classes(facts);
         let mut site_wires = SiteWires::default();
-        for (pip, &class) in self.chip.pips.get().iter().zip(&pips) {
+        for (pip, &class) in self.chip_pips.iter().zip(&pips) {
             site_wires.add(class, [pip.src_wire, pip.dst_wire]);
         }
         self.pair_up(&mut luts, &site_wires);
@@ -540,7 +537,7 @@ impl TileReader<'_> {
     }
 
     fn pin_wire(&self, bel: i32, name: IdString) -> Option<Wire> {
-        let mut pins = self.chip.bels.get()[bel as usize].pins.get().iter();
+        let mut pins = self.chip_bels[bel as usize].pins.get().iter();
         pins.find(|pin| self.names.id(pin.name()) == name)
             .map(|pin| pin.wire())
     }
@@ -549,7 +546,7 @@ impl TileReader<'_> {
     fn pair_up(&self, luts: &mut [Option<LutBel>], site_wires: &SiteWires) {
         let mut wide = FxHashMap::default();
         let mut narrow = Vec::new();
-        for (index, bel) in (0..).zip(self.chip.bels.get()) {
+        for (index, bel) in (0..).zip(self.chip_bels) {
             let Some(ports) = self.ports_of(bel).filter(|ports| ports.is_fracturable()) else {
                 continue;
             };
@@ -603,7 +600,7 @@ impl TileReader<'_> {
     /// The registers that `output` reaches inside its site.
     fn registers_behind(&self, output: Wire, site_wires: &SiteWires) -> Vec<i32> {
         let reached = site_wires.reached(output, |wire| &wire.downhill);
-        let bels = (0..).zip(self.chip.bels.get());
+        let bels = (0..).zip(self.chip_bels);
         bels.filter(|(_, bel)| {
             let mut pins = bel.pins.get().iter();
             self.registers.contains(&self.names.id(bel.bel_type()))
@@ -652,14 +649,14 @@ impl TileReader<'_> {
             }
         };
         (0..)
-            .zip(self.chip.pips.get())
+            .zip(self.chip_pips)
             .map(|(index, pip)| classify(index, pip.src_wire, pip.dst_wire))
             .collect()
     }
 
     /// The table input that each wire on a LUT BEL is.
     fn table_inputs(&self) -> FxHashMap<Wire, u8> {
-        let bels = (0..).zip(self.chip.bels.get());
+        let bels = (0..).zip(self.chip_bels);
         bels.filter_map(|(index, bel)| Some((index, self.ports_of(bel)?)))
             .flat_map(|(index, ports)| {
                 let inputs = (0..).zip(ports.inputs());
@@ -677,7 +674,7 @@ impl TileReader<'_> {
             .flat_map(|(variant, facts)| facts.bels.iter().map(move |&bel| (bel, variant)))
             .collect();
         (0..)
-            .zip(self.chip.bels.get())
+            .zip(self.chip_bels)
             .map(|(index, bel): (u32, _)| {
                 let pin = bel.pins.get().first()?;
                 Some(SitePlace {
@@ -690,7 +687,7 @@ impl TileReader<'_> {
 
     fn slots(&self, facts: &device_section::TileType, pips: &[PipClass]) -> Box<[LutSlot]> {
         let mut fed = vec![FxHashSet::default(); facts.lut_inputs.len()];
-        for (pip, class) in self.chip.pips.get().iter().zip(pips) {
+        for (pip, class) in self.chip_pips.iter().zip(pips) {
             if let PipClass::LutPermutation(permutation) = class {
                 fed[usize::from(permutation.slot)].insert(pip.dst_wire);
             }
@@ -705,7 +702,7 @@ impl TileReader<'_> {
                     })
                 };
                 let bels: Vec<(i32, &LutPorts)> = (0..)
-                    .zip(self.chip.bels.get())
+                    .zip(self.chip_bels)
                     .filter_map(|(index, bel)| Some((index, self.ports_of(bel)?)))
                     .filter(|&(index, ports)| is_fed(index, ports))
                     .collect();
@@ -744,9 +741,8 @@ fn site_register(
 ) -> Option<SiteRegister> {
     let (mut bels, mut entries) = (0, 0);
     for (index, tile) in (0..).zip(tile_types) {
-        let chip = chipdb.tile_type_by_index(index);
         let mut sites: FxHashMap<u16, Vec<&BelDataPod>> = FxHashMap::default();
-        for (data, bel) in chip.bels.get().iter().zip(&tile.bels) {
+        for (data, bel) in chipdb.bels_of_type(index).iter().zip(&tile.bels) {
             if data.bel_type() == bel_type.index() {
                 sites.entry(bel.place?.site).or_default().push(data);
             }
@@ -812,7 +808,7 @@ impl Context {
         let chipdb = self.chipdb();
         let pads = chipdb.package_pad_bels()?;
         let has_pad_pin = |&bel: &BelId| {
-            let mut pins = chipdb.bel_info(bel).pins.get().iter();
+            let mut pins = chipdb.bel_pins(bel).iter();
             pins.any(|pin| pin.dir() == PortType::InOut as i32)
         };
         Ok(!pads.is_empty() && !pads.iter().any(has_pad_pin))

@@ -106,7 +106,7 @@ impl Reachability {
     }
 
     fn has_path(&self, ctx: &Context, source: WireId, sink: WireId) -> bool {
-        match ctx.chipdb().wire_info(source).const_value {
+        match ctx.chipdb().wire_constant(source) {
             0 => self.has_signal_path(ctx, source, sink),
             constant => self.constant_reaches(ctx, constant, sink),
         }
@@ -117,7 +117,7 @@ impl Reachability {
         let reached_from_constant = || {
             let tied = chipdb
                 .wires()
-                .filter(|&wire| chipdb.wire_info(wire).const_value == constant)
+                .filter(|&wire| chipdb.wire_constant(wire) == constant)
                 .map(|wire| chipdb.canonical_wire(wire));
             downhill_of(ctx, tied).collect()
         };
@@ -218,7 +218,7 @@ mod tests {
         let pins: BTreeSet<WireId> = chipdb
             .bels()
             .flat_map(|bel| {
-                let pins = chipdb.bel_info(bel).pins.get();
+                let pins = chipdb.bel_pins(bel);
                 pins.iter()
                     .map(move |pin| WireId::new(bel.tile(), pin.wire()))
             })

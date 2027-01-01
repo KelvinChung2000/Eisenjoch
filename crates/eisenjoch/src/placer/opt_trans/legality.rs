@@ -321,9 +321,7 @@ impl MuxSlotTracker {
 fn output_wires(ctx: &Context, bel: BelId) -> impl Iterator<Item = WireId> + '_ {
     const OUTPUT_PIN: i32 = 1;
     ctx.chipdb()
-        .bel_info(bel)
-        .pins
-        .get()
+        .bel_pins(bel)
         .iter()
         .filter(|pin| pin.dir() == OUTPUT_PIN)
         .map(move |pin| {

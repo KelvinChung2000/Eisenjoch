@@ -402,6 +402,7 @@ impl RoutingGraph {
 
 #[cfg(test)]
 mod tests {
+    use himbaechel_chipdb::chipdb::RawRecords;
     use rstest::rstest;
 
     use super::*;

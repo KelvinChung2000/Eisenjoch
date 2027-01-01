@@ -2,7 +2,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::model::{DeviceSection, LogicCell, LutType, Site, TileType};
 use super::DeviceSectionError;
-use crate::chipdb::{BelDataPod, ChipDb, TileTypePod};
+use crate::chipdb::{BelDataPod, ChipDb, RawRecords, TileTypePod};
 use crate::netlist::PortType;
 
 pub(super) fn check(section: &DeviceSection, chipdb: &ChipDb) -> Result<(), DeviceSectionError> {

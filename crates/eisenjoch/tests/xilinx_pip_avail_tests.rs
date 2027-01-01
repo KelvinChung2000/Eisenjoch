@@ -5,6 +5,7 @@
 
 mod common;
 
+use eisenjoch::chipdb::testutil::RawRecords;
 use eisenjoch::chipdb::{BelId, PipArc, PipId, WireId};
 use eisenjoch::common::{DelayT, PlaceStrength};
 use eisenjoch::context::{BelPin, Context};

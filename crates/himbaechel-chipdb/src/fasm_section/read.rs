@@ -12,7 +12,7 @@ use super::records::{
 };
 use super::SECTION_VERSION;
 use crate::chipdb::validate::{field, Site as Place};
-use crate::chipdb::{ChipDb, ChipDbError, Fault, RelSlice};
+use crate::chipdb::{ChipDb, ChipDbError, Fault, RawRecords, RelSlice};
 use crate::sections::{decode, item, optional, SectionBody, SectionKind, ABSENT};
 
 pub(crate) struct SectionReader<'a> {

@@ -2,9 +2,9 @@ use std::mem::offset_of;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use eisenjoch_db::chipdb::{ChipDb, FormatVersion, PipDataPod, TileTypePod};
+use eisenjoch_db::chipdb::{ChipDb, FormatVersion, PipDataPod};
 use himbaechel_chipdb::chipdb::fabric::{Fabric, FabricPip, FabricTileType};
-use himbaechel_chipdb::chipdb::{self as reader, ChipInfoPod};
+use himbaechel_chipdb::chipdb::{self as reader, ChipInfoPod, TileTypePod};
 use himbaechel_chipdb::device_section::{with_device_section, DeviceSection};
 use himbaechel_device::Device;
 use himbaechel_fixtures::source_first;

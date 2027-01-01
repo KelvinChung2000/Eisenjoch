@@ -55,9 +55,9 @@ impl<'a> TypeFabric<'a> {
             node_peers: FxHashMap::default(),
         };
         for tile_type in 0..chipdb.num_tile_types() {
-            let data = chipdb.tile_type_by_index(tile_type as i32);
-            let mut downhill = vec![Vec::new(); data.wires.len()];
-            for pip in data.pips.get() {
+            let wires = chipdb.wire_constants_of_type(tile_type as i32).len();
+            let mut downhill = vec![Vec::new(); wires];
+            for pip in chipdb.pips_of_type(tile_type as i32) {
                 let src: i32 = unsafe { read_packed!(*pip, src_wire) };
                 let dst: i32 = unsafe { read_packed!(*pip, dst_wire) };
                 if src >= 0 && (src as usize) < downhill.len() && dst >= 0 {
@@ -95,9 +95,8 @@ impl<'a> TypeFabric<'a> {
     fn wires_by_const_value(&self) -> FxHashMap<i32, Vec<TypeWire>> {
         let mut tied: FxHashMap<i32, Vec<TypeWire>> = FxHashMap::default();
         for tile_type in self.represented_types() {
-            let wires = self.chipdb.tile_type_by_index(tile_type as i32).wires.get();
-            for (index, wire) in wires.iter().enumerate() {
-                let const_value = wire.const_value;
+            let constants = self.chipdb.wire_constants_of_type(tile_type as i32);
+            for (index, const_value) in constants.enumerate() {
                 if const_value != 0 {
                     let wires = tied.entry(const_value).or_default();
                     wires.push((tile_type, index as i32));
@@ -113,15 +112,18 @@ impl<'a> TypeFabric<'a> {
         let tied_wires = self.wires_by_const_value();
         let mut class_seeds: BTreeMap<i32, Vec<TypeWire>> = BTreeMap::new();
         for tile_type in self.represented_types() {
-            let data = self.chipdb.tile_type_by_index(tile_type as i32);
-            let wires = data.wires.get();
-            for bel in data.bels.get() {
+            let tile_type_index = tile_type as i32;
+            let constants: Vec<i32> = self
+                .chipdb
+                .wire_constants_of_type(tile_type_index)
+                .collect();
+            for bel in self.chipdb.bels_of_type(tile_type_index) {
                 for pin in bel.pins.get() {
                     let wire = pin.wire();
-                    if pin.dir() != OUTPUT_PIN || wire < 0 || (wire as usize) >= wires.len() {
+                    if pin.dir() != OUTPUT_PIN || wire < 0 || (wire as usize) >= constants.len() {
                         continue;
                     }
-                    let const_value = wires[wire as usize].const_value;
+                    let const_value = constants[wire as usize];
                     let seeds = class_seeds.entry(bel.bel_type()).or_default();
                     match tied_wires.get(&const_value) {
                         Some(tied) => seeds.extend(tied),
@@ -200,7 +202,7 @@ impl<'a> TypeFabric<'a> {
             return Vec::new();
         };
         let (rep_x, rep_y) = chipdb.tile_xy(rep);
-        let pips = chipdb.tile_type_by_index(tile_type as i32).pips.get();
+        let pips = chipdb.pips_of_type(tile_type as i32);
         let costed = pips.iter().enumerate().map(|(index, pip)| {
             let src_wire: i32 = unsafe { read_packed!(*pip, src_wire) };
             let dst_wire: i32 = unsafe { read_packed!(*pip, dst_wire) };

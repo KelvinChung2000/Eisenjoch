@@ -948,7 +948,7 @@ fn a_constant_sink_routes_from_the_constant_wire_in_its_own_tile(#[case] const_w
         .wires()
         .find(|&w| db.wire_name(w) == const_wire)
         .expect("the example fabric carries a constant wire in every tile");
-    let const_value = { db.wire_info(source).const_value };
+    let const_value = db.wire_constant(source);
     let sink = db
         .wires()
         .find(|&w| db.wire_name(w) == "L0_I2" && w.tile() != source.tile())
@@ -1131,11 +1131,11 @@ fn block_constant_wires_in_box(ctx: &mut Context, net: NetId, net_box: BoundingB
     let source = resolve_source_wire(ctx, net)
         .expect("the driver is placed")
         .expect("the net has a driver");
-    let const_value = chipdb.wire_info(source).const_value;
+    let const_value = chipdb.wire_constant(source);
     let blocked: Vec<WireId> = chipdb
         .wires()
         .map(|wire| chipdb.canonical_wire(wire))
-        .filter(|&wire| wire != source && chipdb.wire_info(wire).const_value == const_value)
+        .filter(|&wire| wire != source && chipdb.wire_constant(wire) == const_value)
         .filter(|&wire| {
             let (x, y) = chipdb.tile_xy(wire.tile());
             net_box.contains(x, y)

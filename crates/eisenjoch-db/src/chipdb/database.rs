@@ -3,7 +3,7 @@ use std::ops::Deref;
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
 
-use himbaechel_chipdb::chipdb::{self as reader, XILINX_UARCH};
+use himbaechel_chipdb::chipdb::{self as reader, RawRecords, XILINX_UARCH};
 
 use super::{
     parse_constids_inc, CellPinRegArcPod, ChipDbError, RegArcInfo, RoutingGraph, TimingValue,

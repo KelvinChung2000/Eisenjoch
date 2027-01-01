@@ -20,7 +20,7 @@ pub fn placement_density(ctx: &Context, window: i32) -> DensityReport {
     let chipdb = ctx.chipdb();
     let (width, height) = (chipdb.width(), chipdb.height());
     let tile_capacity: Vec<u32> = (0..width * height)
-        .map(|tile| chipdb.tile_type(tile).bels.get().len() as u32)
+        .map(|tile| chipdb.num_bels_in_tile(tile) as u32)
         .collect();
     let mut tile_placed = vec![0; tile_capacity.len()];
     for bel in ctx

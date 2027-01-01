@@ -111,7 +111,7 @@ pub(super) fn bel_types(database: &ChipDb) -> HashSet<&str> {
     let types = tiles.map(|tile| (database.tile_type_index(tile), tile));
     let one_of_each: HashMap<_, _> = types.collect();
     let bels = one_of_each.into_values().flat_map(|tile| {
-        let bels = 0..database.tile_type(tile).bels.len() as i32;
+        let bels = 0..database.num_bels_in_tile(tile) as i32;
         bels.map(move |at| database.bel_type(BelId::new(tile, at)))
     });
     bels.collect()
@@ -125,9 +125,11 @@ fn count(database: &ChipDb, bel_type: &str, fits: impl Fn(&BelDataPod) -> bool) 
     }
     let counts = tiles.iter().filter_map(|tiles| {
         let first = *tiles.first()?;
-        let bels = (0..database.tile_type(first).bels.len() as i32).map(|at| BelId::new(first, at));
-        let bels = bels.filter(|bel| database.bel_type(*bel) == bel_type);
-        let fitting = bels.filter(|bel| fits(database.bel_info(*bel)));
+        let bels = database
+            .bels_of_type(database.tile_type_index(first))
+            .iter();
+        let bels = bels.filter(|bel| database.constid_str(bel.bel_type()) == Some(bel_type));
+        let fitting = bels.filter(|bel| fits(bel));
         Some(fitting.count() * tiles.len())
     });
     counts.sum::<usize>() as u64

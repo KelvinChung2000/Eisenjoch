@@ -1,7 +1,7 @@
 //! The Python conversions of the device section of `eisenjoch.chipdb`.
 
 use eisenjoch::chipdb::compiled_constids;
-use himbaechel_chipdb::chipdb::{BelDataPod, ChipDb, ChipDbError, TileTypePod};
+use himbaechel_chipdb::chipdb::{BelDataPod, ChipDb, ChipDbError, RawRecords, TileTypePod};
 use himbaechel_chipdb::device_section::{
     with_device_section, ConfiguredCell, Contexts, DeviceSection, LogicCell, LutType, OptionalPin,
     PipChains, RegisterCell, Site, TableCell, TileType, Variant,

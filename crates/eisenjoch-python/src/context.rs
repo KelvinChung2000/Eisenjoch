@@ -250,7 +250,7 @@ impl PyContext {
 
         let chipdb = self.ctx.chipdb();
         let tile = chipdb.tile_by_xy(x, y);
-        let bels = chipdb.tile_type(tile).bels.get();
+        let bels = chipdb.bels_of_type(chipdb.tile_type_index(tile));
         let bel_idx = bels
             .iter()
             .position(|bel| chipdb.constid_str(bel.name) == Some(bel_name))

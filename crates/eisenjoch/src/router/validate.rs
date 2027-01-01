@@ -263,13 +263,12 @@ fn climb_to_source(
     sink_wire: WireId,
     source_wire: WireId,
 ) -> Result<(), &'static str> {
-    let const_value = chipdb.wire_info(source_wire).const_value;
+    let const_value = chipdb.wire_constant(source_wire);
     let mut seen: FxHashSet<WireId> = FxHashSet::default();
     let mut wire = sink_wire;
     while wire != source_wire {
         let entry = net.wires().get(&wire);
-        if entry.is_some() && const_value != 0 && chipdb.wire_info(wire).const_value == const_value
-        {
+        if entry.is_some() && const_value != 0 && chipdb.wire_constant(wire) == const_value {
             break;
         }
         if !seen.insert(wire) {

@@ -149,8 +149,7 @@ impl Context {
     }
 
     fn find_bel_pin_wire(&self, bel: BelId, want: i32) -> Option<Wire<'_>> {
-        let bel_info = self.chipdb.bel_info(bel);
-        bel_info.pins.get().iter().find_map(|pin| {
+        self.chipdb.bel_pins(bel).iter().find_map(|pin| {
             let (name_constid, wire_idx, _dir) = self.chipdb.bel_pin_fields(pin);
             (self.chipdb.constid_canon(name_constid) == want).then(|| {
                 let wire = WireId::new(bel.tile(), wire_idx);

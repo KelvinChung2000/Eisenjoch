@@ -1,9 +1,8 @@
 use super::chip::ConstIdStr;
 use super::{
-    chip, BelDataPod, BelId, BelPinPod, CellPinRegArcPod, CellPinTimingPod, ChipDb, ChipInfoPod,
-    ChipInfoTailPod, Loc, NodeShapePod, NodeTimingPod, PipDataPod, PipId, PipTimingPod,
-    RelNodeRefPod, RelPtr, SpeedGradePod, TileInstPod, TileRoutingShapePod, TileTypePod,
-    TileWireDataPod, TimingValue, WireId,
+    chip, BelDataPod, BelId, BelPinPod, CellPinRegArcPod, CellPinTimingPod, ChipDb, Loc,
+    NodeTimingPod, PipDataPod, PipId, PipTimingPod, RawRecords, RelNodeRefPod, RelPtr,
+    SpeedGradePod, TileInstPod, TileTypePod, TileWireDataPod, TimingValue, WireId,
 };
 use crate::common::{ClockEdge, DelayPair, DelayQuad, DelayT, TimingPortClass};
 use crate::netlist::PortType;
@@ -49,25 +48,25 @@ impl From<TimingValue> for DelayQuad {
 }
 
 impl ChipDb {
-    fn tile_type_checked(&self, tile: i32) -> Option<&TileTypePod> {
+    pub(super) fn tile_type_checked(&self, tile: i32) -> Option<&TileTypePod> {
         let tile_type = self.tile_inst_checked(tile)?.tile_type;
         at(self.chip_info().tile_types.get(), tile_type)
     }
 
-    fn tile_inst_checked(&self, tile: i32) -> Option<&TileInstPod> {
+    pub(super) fn tile_inst_checked(&self, tile: i32) -> Option<&TileInstPod> {
         at(self.chip_info().tile_insts.get(), tile)
     }
 
-    fn bel_info_checked(&self, bel: BelId) -> Option<&BelDataPod> {
+    pub(super) fn bel_info_checked(&self, bel: BelId) -> Option<&BelDataPod> {
         at(self.tile_type_checked(bel.tile())?.bels.get(), bel.index())
     }
 
-    fn wire_info_checked(&self, wire: WireId) -> Option<&TileWireDataPod> {
+    pub(super) fn wire_info_checked(&self, wire: WireId) -> Option<&TileWireDataPod> {
         let tile_type = self.tile_type_checked(wire.tile())?;
         at(tile_type.wires.get(), wire.index())
     }
 
-    fn pip_info_checked(&self, pip: PipId) -> Option<&PipDataPod> {
+    pub(super) fn pip_info_checked(&self, pip: PipId) -> Option<&PipDataPod> {
         at(self.tile_type_checked(pip.tile())?.pips.get(), pip.index())
     }
 
@@ -77,16 +76,6 @@ impl ChipDb {
 
     pub fn has_pip(&self, pip: PipId) -> bool {
         self.pip_info_checked(pip).is_some()
-    }
-
-    #[inline]
-    pub fn chip_info(&self) -> &ChipInfoPod {
-        unsafe { &*self.chip_info }
-    }
-
-    /// The fields of the root structure whose position depends on the format version.
-    pub fn chip_info_tail(&self) -> &ChipInfoTailPod {
-        unsafe { &*chip::tail(self.chip_info, self.version) }
     }
 
     #[inline]
@@ -153,20 +142,8 @@ impl ChipDb {
     }
 
     #[inline]
-    pub fn tile_type(&self, tile: i32) -> &TileTypePod {
-        self.tile_type_checked(tile)
-            .expect("tile_type: tile index out of bounds")
-    }
-
-    #[inline]
     pub fn tile_type_index(&self, tile: i32) -> i32 {
         self.tile_inst(tile).tile_type
-    }
-
-    #[inline]
-    pub fn bel_info(&self, bel: BelId) -> &BelDataPod {
-        self.bel_info_checked(bel)
-            .expect("bel_info: BEL index out of bounds")
     }
 
     /// himbaechel's `BEL_FLAG_GLOBAL`: nets this BEL drives run on dedicated global routing.
@@ -221,18 +198,6 @@ impl ChipDb {
     }
 
     #[inline]
-    pub fn wire_info(&self, wire: WireId) -> &TileWireDataPod {
-        self.wire_info_checked(wire)
-            .expect("wire_info: wire index out of bounds")
-    }
-
-    #[inline]
-    pub fn pip_info(&self, pip: PipId) -> &PipDataPod {
-        self.pip_info_checked(pip)
-            .expect("pip_info: pip index out of bounds")
-    }
-
-    #[inline]
     pub fn tile_xy(&self, tile: i32) -> (i32, i32) {
         let w = self.width();
         (tile % w, tile / w)
@@ -241,18 +206,6 @@ impl ChipDb {
     #[inline]
     pub fn tile_by_xy(&self, x: i32, y: i32) -> i32 {
         y * self.width() + x
-    }
-
-    #[inline]
-    pub fn rel_tile(&self, base: i32, dx: i32, dy: i32) -> i32 {
-        let w = self.width();
-        if dx == i32::from(RelNodeRefPod::MODE_ROW_CONST) {
-            (base / w) * w
-        } else if dx == i32::from(RelNodeRefPod::MODE_GLB_CONST) {
-            0
-        } else {
-            base + dx + dy * w
-        }
     }
 
     #[inline]
@@ -281,40 +234,6 @@ impl ChipDb {
     #[inline]
     pub fn tile_shape_index(&self, tile: i32) -> i32 {
         self.tile_inst(tile).shape
-    }
-
-    #[inline]
-    pub fn tile_shape(&self, tile: i32) -> &TileRoutingShapePod {
-        let shape_idx = self.tile_shape_index(tile);
-        &self.chip_info().tile_shapes.get()[shape_idx as usize]
-    }
-
-    /// The entry of `wire` in its tile's routing shape. `None` for a wire past the end of the
-    /// shape, which belongs to no node.
-    #[inline]
-    pub fn node_ref(&self, wire: WireId) -> Option<&RelNodeRefPod> {
-        let shape = self.tile_shape(wire.tile());
-        let index = wire.index() as usize;
-        shape.wire_to_node.node_ref(self.version, index)
-    }
-
-    /// Calls `visit` for each wire of `tile` that has an entry in its routing shape, in wire order.
-    /// Wires past the last visited index are tile-local.
-    #[inline]
-    pub fn tile_node_refs_cb(&self, tile: i32, mut visit: impl FnMut(i32, &RelNodeRefPod)) {
-        let count = self.tile_type(tile).wires.len();
-        let shape = self.tile_shape(tile);
-        shape
-            .wire_to_node
-            .for_each_ref(self.version, Some(count), |index, node_ref| {
-                visit(index as i32, node_ref);
-                true
-            });
-    }
-
-    #[inline]
-    pub fn node_shape(&self, index: u32) -> &NodeShapePod {
-        &self.chip_info().node_shapes.get()[index as usize]
     }
 
     /// The tile and the index of each item of the list that `len` measures, tile by tile.
@@ -406,34 +325,6 @@ impl ChipDb {
         self.node_wires_cb(wire, f);
     }
 
-    /// Call `f` for every pip driven by `wire`'s node, from whichever of its
-    /// tiles the pip sits in.
-    #[inline]
-    pub fn pips_downhill_cb<F: FnMut(PipId)>(&self, wire: WireId, mut f: F) {
-        self.node_members_cb(wire, |member| {
-            for &pip_idx in self.wire_info(member).pips_downhill.get() {
-                f(PipId::new(member.tile(), pip_idx));
-            }
-        });
-    }
-
-    /// Call `f` for every pip driving `wire`'s node, from whichever of its
-    /// tiles the pip sits in.
-    #[inline]
-    pub fn pips_uphill_cb<F: FnMut(PipId)>(&self, wire: WireId, mut f: F) {
-        self.node_members_cb(wire, |member| {
-            for &pip_idx in self.wire_info(member).pips_uphill.get() {
-                f(PipId::new(member.tile(), pip_idx));
-            }
-        });
-    }
-
-    #[inline]
-    pub fn tile_inst(&self, tile: i32) -> &TileInstPod {
-        self.tile_inst_checked(tile)
-            .expect("tile_inst: tile index out of bounds")
-    }
-
     pub fn wire_name(&self, wire: WireId) -> &str {
         self.constid_or_unknown(self.wire_info(wire).name)
     }
@@ -486,11 +377,6 @@ impl ChipDb {
         bels.filter(|bel| self.has_bel_type(bel, bel_type)).count()
     }
 
-    /// By tile type index, not tile instance index.
-    pub fn tile_type_by_index(&self, tt_idx: i32) -> &TileTypePod {
-        &self.chip_info().tile_types.get()[tt_idx as usize]
-    }
-
     pub fn num_tile_types(&self) -> usize {
         self.chip_info().tile_types.get().len()
     }
@@ -518,28 +404,6 @@ impl ChipDb {
         wire: WireId,
     ) -> Option<&'a NodeTimingPod> {
         speed_grade.node_class(self.wire_timing_index(wire))
-    }
-
-    /// If wire `wire_idx` in `tile` is a routing node root, return its NodeShapePod.
-    pub fn wire_node_shape(&self, tile: i32, wire_idx: usize) -> Option<&NodeShapePod> {
-        let node_ref = self
-            .node_ref(WireId::new(tile, wire_idx as i32))
-            .filter(|node_ref| node_ref.dx_mode == RelNodeRefPod::MODE_IS_ROOT)?;
-        Some(self.node_shape(Self::node_shape_idx(node_ref)))
-    }
-
-    /// The index of the shape that a root entry names. Matches C++
-    /// `uint16_t(dy) | (uint32_t(wire) << 16)`.
-    #[inline]
-    pub fn node_shape_idx(node_ref: &RelNodeRefPod) -> u32 {
-        u32::from(node_ref.dy as u16) | (u32::from(node_ref.wire) << 16)
-    }
-
-    /// The root of the node of `wire`, whose own reference `node_ref` leads there.
-    #[inline]
-    pub fn member_root(&self, wire: WireId, node_ref: &RelNodeRefPod) -> WireId {
-        let (dx, dy) = (i32::from(node_ref.dx_mode), i32::from(node_ref.dy));
-        WireId::new(self.rel_tile(wire.tile(), dx, dy), i32::from(node_ref.wire))
     }
 
     /// The tile of the root of the node of `wire` and the index of its shape. `None` if tile-local.

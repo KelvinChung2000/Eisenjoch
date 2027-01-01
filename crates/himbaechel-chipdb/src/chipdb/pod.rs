@@ -138,7 +138,7 @@ pods! {
     }
 
     /// The node references of a tile shape, by wire index. Versions 6 and 7 list the references,
-    /// and versions 8 and 9 list pointers to chunks. [`ChipDb::node_ref`](super::ChipDb::node_ref) reads both.
+    /// and versions 8 and 9 list pointers to chunks. [`node_ref`](super::RawRecords::node_ref) reads both.
     pub struct WireToNodePod {
         offset: i32,
         length: u32,

@@ -4,7 +4,7 @@ use crate::{
     SiteFeature, SitePin, Target, Unsupported, WireName,
 };
 use derive_more::Display;
-use himbaechel_chipdb::chipdb::{ChipDb, ChipDbError, PipId, TileWireDataPod, WireId};
+use himbaechel_chipdb::chipdb::{ChipDb, ChipDbError, PipId, RawRecords, TileWireDataPod, WireId};
 use himbaechel_chipdb::fasm_section::{self, FasmSection, Lut, Setting, SettingKind};
 use std::iter;
 use std::path::Path;

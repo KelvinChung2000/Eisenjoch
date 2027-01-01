@@ -2,7 +2,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::model::{FasmNames, Lut, Pip, Setting, SettingKind, Site, Tile, TileType};
 use super::FasmNamesError;
-use crate::chipdb::{ChipDb, ChipDbError};
+use crate::chipdb::{ChipDb, ChipDbError, RawRecords};
 use crate::fasm_section::{self as section, check_wire_names, FasmSection};
 
 pub(super) fn resolve(names: &FasmNames, chipdb: &ChipDb) -> Result<FasmSection, FasmNamesError> {

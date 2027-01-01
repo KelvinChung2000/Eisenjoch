@@ -48,7 +48,7 @@ impl Context {
         if tile < 0 {
             return Vec::new();
         }
-        let count = self.chipdb().tile_type(tile).bels.get().len();
+        let count = self.chipdb().num_bels_in_tile(tile);
         (0..count).map(|i| BelId::new(tile, i as i32)).collect()
     }
 

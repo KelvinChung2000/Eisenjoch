@@ -61,7 +61,7 @@ impl Link {
 
 /// The wire at a pin, as the one that stands for its node.
 fn wire(database: &ChipDb, bel: BelId, pin: &str) -> Option<WireId> {
-    let mut pins = database.bel_info(bel).pins.get().iter();
+    let mut pins = database.bel_pins(bel).iter();
     pins.find_map(|candidate| {
         let (name, wire, _) = database.bel_pin_fields(candidate);
         let wire = WireId::new(bel.tile(), wire);
@@ -77,6 +77,7 @@ fn sender_of(
     bel: usize,
     input: WireId,
 ) -> Option<usize> {
+    let graph = database.routing_graph();
     let mut known = HashSet::from([input]);
     let mut front = vec![input];
     for _ in 0..=MOST_PIPS {
@@ -85,12 +86,8 @@ fn sender_of(
             return Some(*sender);
         }
         for wire in mem::take(&mut front) {
-            database.pips_uphill_cb(wire, |pip| {
-                let source = database.canonical_wire(database.pip_src_wire(pip));
-                if known.insert(source) {
-                    front.push(source);
-                }
-            });
+            let sources = graph.uphill_of(wire).map(|arc| graph.wire(arc.node));
+            front.extend(sources.filter(|&source| known.insert(source)));
         }
         if known.len() > MOST_WIRES {
             return None;

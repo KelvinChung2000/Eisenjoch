@@ -89,7 +89,7 @@ impl TypeAwarePlacement {
                 ys_of_x.entry(vx).or_default().insert(vy);
                 *capacity.entry((vx, vy)).or_insert(0) += 1;
                 *pin_capacity.entry((vx, vy)).or_insert(0) +=
-                    ctx.chipdb().bel_info(bel.id()).pins.get().len() as u32;
+                    ctx.chipdb().bel_pins(bel.id()).len() as u32;
             }
             log::info!(
                 "  type {}: {} valid columns, {} total BELs",

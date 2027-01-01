@@ -1,7 +1,9 @@
 use std::ops::Range;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use himbaechel_chipdb::chipdb::{ChipDb as ReaderChipDb, RelNodeRefPod, TileInstPod, TileTypePod};
+use himbaechel_chipdb::chipdb::{
+    ChipDb as ReaderChipDb, RawRecords, RelNodeRefPod, TileInstPod, TileTypePod,
+};
 
 use super::{cores, offset, on_every_core, parts_of, zeroed, ChipDb, NodeId, WireId};
 

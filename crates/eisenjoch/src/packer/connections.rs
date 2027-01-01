@@ -180,6 +180,7 @@ fn find_dedicated(ctx: &Context, user: CellTypePort) -> Option<DedicatedPin> {
 /// the general routing reaches it too.
 fn dedicated_drivers(ctx: &Context, user: BelId, wire: WireId) -> Option<Vec<(Rank, BelPin)>> {
     let chipdb = ctx.chipdb();
+    let graph = chipdb.routing_graph();
     let slot = chipdb.bel_loc(user).z;
     let mut wires = vec![(0, chipdb.canonical_wire(wire))];
     let mut drivers = Vec::new();
@@ -193,12 +194,12 @@ fn dedicated_drivers(ctx: &Context, user: BelId, wire: WireId) -> Option<Vec<(Ra
                 (Rank { pips, distance }, pin)
             }));
         });
-        chipdb.pips_uphill_cb(wire, |pip| {
-            let source = chipdb.canonical_wire(chipdb.pip_src_wire(pip));
+        for arc in graph.uphill_of(wire) {
+            let source = graph.wire(arc.node);
             if wires.iter().all(|&(_, wire)| wire != source) {
                 wires.push((pips + 1, source));
             }
-        });
+        }
         if wires.len() > MOST_DEDICATED_WIRES {
             return None;
         }
@@ -209,10 +210,10 @@ fn dedicated_drivers(ctx: &Context, user: BelId, wire: WireId) -> Option<Vec<(Ra
 
 fn output_pins(ctx: &Context, wire: WireId) -> impl Iterator<Item = BelPin> + '_ {
     let chipdb = ctx.chipdb();
-    let pins = chipdb.wire_info(wire).bel_pins.get().iter();
+    let pins = chipdb.wire_bel_pins(wire).iter();
     pins.filter_map(move |pin| {
         let bel = BelId::new(wire.tile(), pin.bel);
-        let mut pins = chipdb.bel_info(bel).pins.get().iter();
+        let mut pins = chipdb.bel_pins(bel).iter();
         let is_input = pins
             .find(|other| other.name() == pin.pin)
             .is_none_or(|pin| pin.dir() == PIN_DIR_INPUT);
@@ -225,6 +226,7 @@ fn output_pins(ctx: &Context, wire: WireId) -> impl Iterator<Item = BelPin> + '_
 /// routing. One tile of each type answers for all of them.
 fn find_local(ctx: &Context, user: CellTypePort) -> FxHashMap<CellTypePort, Vec<i32>> {
     let chipdb = ctx.chipdb();
+    let graph = chipdb.routing_graph();
     let mut steps: FxHashMap<CellTypePort, Vec<i32>> = FxHashMap::default();
     let mut seen = FxHashSet::default();
     for &bel in ctx.bels_valid_for_cell_type(user.cell_type).iter() {
@@ -238,14 +240,8 @@ fn find_local(ctx: &Context, user: CellTypePort) -> FxHashMap<CellTypePort, Vec<
         for _ in 0..MOST_LOCAL_PIPS {
             let mut sources = Vec::new();
             for &wire in &wires {
-                chipdb.pips_uphill_cb(wire, |pip| {
-                    let source = chipdb.pip_src_wire(pip);
-                    if source.tile() == bel.tile()
-                        && chipdb.canonical_wire(source).tile() == bel.tile()
-                    {
-                        sources.push(source);
-                    }
-                });
+                let uphill = graph.uphill_of(wire).map(|arc| graph.wire(arc.node));
+                sources.extend(uphill.filter(|source| source.tile() == bel.tile()));
             }
             for &source in &sources {
                 for driver in output_pins(ctx, source).filter(|pin| pin.bel() != bel) {

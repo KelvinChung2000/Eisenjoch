@@ -13,7 +13,7 @@ use super::records::{
 };
 use super::SECTION_VERSION;
 use crate::chipdb::validate::{field, Site as Place};
-use crate::chipdb::{ChipDb, ChipDbError, RelSlice, TileTypePod};
+use crate::chipdb::{ChipDb, ChipDbError, RawRecords, RelSlice, TileTypePod};
 use crate::sections::{decode, item, SectionBody, SectionKind, ABSENT};
 
 pub(crate) fn read(

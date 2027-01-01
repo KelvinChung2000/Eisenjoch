@@ -7,7 +7,6 @@ use super::super::tile_cache::switch_matrix_costs_by_tile_type;
 use super::{Pipe, PipeNetwork};
 use crate::chipdb::{ChipDb, WireId};
 use crate::context::Context;
-use crate::read_packed;
 
 impl PipeNetwork {
     pub(in super::super) fn from_context(ctx: &Context, cfg: &OptTransPlacerCfg) -> Self {
@@ -34,8 +33,10 @@ impl PipeNetwork {
 }
 
 fn is_dead_tile(chipdb: &ChipDb, x: i32, y: i32) -> bool {
-    let tile_type = chipdb.tile_type(chipdb.tile_by_xy(x, y));
-    tile_type.bels.is_empty() && tile_type.wires.is_empty() && tile_type.pips.is_empty()
+    let tile = chipdb.tile_by_xy(x, y);
+    chipdb.num_bels_in_tile(tile) == 0
+        && chipdb.num_wires_in_tile(tile) == 0
+        && chipdb.num_pips_in_tile(tile) == 0
 }
 
 /// One undirected pipe per tile and positive-half-plane delta, priced at
@@ -108,21 +109,19 @@ type SpanHistogram = FxHashMap<(i32, i32), usize>;
 /// would corrupt the span capacity model. Read from chipdb flags, not names.
 fn is_global_network_wire(chipdb: &ChipDb, wire: WireId) -> bool {
     let wire = chipdb.canonical_wire(wire);
-    chipdb.wire_info(wire).const_value != 0 || chipdb.global_network().contains(&wire)
+    chipdb.wire_constant(wire) != 0 || chipdb.global_network().contains(&wire)
 }
 
 /// Offset to the farthest tap (first of equals) of the node rooted at this wire,
 /// or `None` when the node is global or stays inside the tile.
 fn wire_reach(chipdb: &ChipDb, tile: i32, wire_idx: usize) -> Option<(i32, i32)> {
-    if is_global_network_wire(chipdb, WireId::new(tile, wire_idx as i32)) {
+    let wire = WireId::new(tile, wire_idx as i32);
+    if is_global_network_wire(chipdb, wire) {
         return None;
     }
-    let node_shape = chipdb.wire_node_shape(tile, wire_idx)?;
     let mut farthest = (0, 0);
     let mut reach = 0;
-    for tap in node_shape.tile_wires.get() {
-        let dx = i32::from(unsafe { read_packed!(*tap, dx) });
-        let dy = i32::from(unsafe { read_packed!(*tap, dy) });
+    for (dx, dy) in chipdb.node_offsets(wire) {
         if dx.abs() + dy.abs() > reach {
             reach = dx.abs() + dy.abs();
             farthest = (dx, dy);
@@ -135,7 +134,7 @@ fn wire_reach(chipdb: &ChipDb, tile: i32, wire_idx: usize) -> Option<(i32, i32)>
 /// shape share their node roots and tap offsets, so any one of them stands for
 /// all. A multi-tile node counts once, in its root tile, at its farthest tap.
 fn build_span_histograms(chipdb: &ChipDb) -> Vec<SpanHistogram> {
-    let mut representative: Vec<Option<i32>> = vec![None; chipdb.chip_info().tile_shapes.len()];
+    let mut representative: Vec<Option<i32>> = vec![None; chipdb.num_tile_shapes()];
     for tile in (0..chipdb.num_tiles()).filter(|&tile| chipdb.tile_type_index(tile) >= 0) {
         representative[chipdb.tile_shape_index(tile) as usize].get_or_insert(tile);
     }
@@ -144,7 +143,7 @@ fn build_span_histograms(chipdb: &ChipDb) -> Vec<SpanHistogram> {
         .map(|representative| {
             let mut histogram = SpanHistogram::default();
             if let Some(tile) = representative {
-                for wire_idx in 0..chipdb.tile_type(tile).wires.len() {
+                for wire_idx in 0..chipdb.num_wires_in_tile(tile) {
                     if let Some(span) = wire_reach(chipdb, tile, wire_idx) {
                         *histogram.entry(span).or_insert(0) += 1;
                     }

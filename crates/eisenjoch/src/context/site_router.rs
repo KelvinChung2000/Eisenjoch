@@ -67,10 +67,9 @@ impl TileSites {
     fn new(ctx: &Context, tt_idx: i32, dedicated: FxHashSet<Wire>) -> Option<Self> {
         let device = ctx.device();
         let tile = device.tile_type(tt_idx);
-        let chip = ctx.chipdb().tile_type_by_index(tt_idx);
         let memory_addresses = memory_addresses(ctx, tt_idx);
         let mut pip_rules: Vec<PipRule> = (0..)
-            .zip(chip.pips.get())
+            .zip(ctx.chipdb().pips_of_type(tt_idx))
             .map(|(index, pip)| PipRule::new(tile.pip_class(index), pip.dst_wire))
             .collect();
         for rule in &mut pip_rules {
@@ -84,7 +83,7 @@ impl TileSites {
         if tile.site_wires.is_empty() && pip_rules.is_empty() {
             return None;
         }
-        let bels: Box<[Option<SiteBel>]> = (chip.bels.get().iter())
+        let bels: Box<[Option<SiteBel>]> = (ctx.chipdb().bels_of_type(tt_idx).iter())
             .zip(&tile.bels)
             .map(|(data, bel)| {
                 let place = bel.place?;
@@ -150,7 +149,7 @@ impl TileSites {
 fn memory_addresses(ctx: &Context, tt_idx: i32) -> FxHashMap<Wire, Vec<i32>> {
     let device = ctx.device();
     let mut addresses: FxHashMap<Wire, Vec<i32>> = FxHashMap::default();
-    let chip = ctx.chipdb().tile_type_by_index(tt_idx).bels.get();
+    let chip = ctx.chipdb().bels_of_type(tt_idx);
     for ((index, data), bel) in (0..).zip(chip).zip(&device.tile_type(tt_idx).bels) {
         let Some(lut) = bel.lut.as_ref().filter(|lut| lut.takes_memory) else {
             continue;
@@ -418,9 +417,8 @@ impl DedicatedPins {
         for (index, sites) in (0..).zip(tile_types) {
             let Some(sites) = sites else { continue };
             let wires = &ctx.device().tile_type(index).site_wires;
-            let chip = ctx.chipdb().tile_type_by_index(index);
             let is_dedicated = |wire: &Wire| sites.dedicated.contains(wire);
-            for bel in chip.bels.get() {
+            for bel in ctx.chipdb().bels_of_type(index) {
                 for pin in bel.pins.get() {
                     if wires.get(pin.wire()).is_none() {
                         continue;

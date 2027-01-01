@@ -193,9 +193,8 @@ impl PipDelays {
         nodes: &[NodeTimingPod],
         classless: ClasslessPips,
     ) -> Result<Self, InterconnectError> {
-        let tile_pips = |tile: i32| {
-            (0..chipdb.tile_type(tile).pips.get().len()).map(move |i| PipId::new(tile, i as i32))
-        };
+        let tile_pips =
+            |tile: i32| (0..chipdb.num_pips_in_tile(tile)).map(move |i| PipId::new(tile, i as i32));
         (0..chipdb.num_tiles())
             .into_par_iter()
             .flat_map_iter(tile_pips)

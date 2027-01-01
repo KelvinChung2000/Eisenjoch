@@ -1,6 +1,7 @@
 //! The `xc7_large` chipdb must encode long wires (LH/LV) as connected nodes. Reads the
 //! `.bin` that `chip_database/` builds.
 
+use eisenjoch::chipdb::testutil::RawRecords;
 use eisenjoch::chipdb::{ChipDb, WireId};
 use rstest::rstest;
 use rustc_hash::FxHashSet;

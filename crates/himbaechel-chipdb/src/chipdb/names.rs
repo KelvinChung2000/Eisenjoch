@@ -4,7 +4,7 @@ use std::hash::Hash;
 use derive_more::Display;
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use super::{BelId, ChipDb, PackageInfoPod, PipId, TileTypePod, WireId};
+use super::{BelId, ChipDb, PackageInfoPod, PipId, RawRecords, TileTypePod, WireId};
 use crate::fasm_section::Site;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Display)]
