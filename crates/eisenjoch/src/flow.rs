@@ -16,6 +16,7 @@ use crate::netlist::NetId;
 use crate::output::fasm::{fasm_section, fasm_text, FasmError};
 use crate::output::report_json::pnr_report;
 use crate::output::routed_json::{routed_json, RoutedJsonError};
+use crate::pcf::{self, Applied, Located};
 use crate::placer::heap::{PlacerHeap, PlacerHeapCfg};
 use crate::placer::{
     refine_placement, PhysOptStats, Placer, PlacerError, PlacerPipeline, RefineCfg,
@@ -177,8 +178,8 @@ pub fn load_design(
     ctx.live_cancelled()?;
 
     if let Some(path) = &options.pcf {
-        for applied in apply_pcf(&mut ctx, path)? {
-            log(&applied);
+        for applied in apply_pcf(&mut ctx, path, &read_pcf(path)?)? {
+            log(&applied.to_string());
         }
     }
     Ok(ctx)
@@ -201,26 +202,7 @@ pub fn run(
     crate::packer::pack_default_with(&mut ctx, &pack_options)
         .map_err(|error| FlowError::Pack(error.to_string()))?;
     ctx.publish_live(LiveProgress::bound("pack", None));
-    let clocks = if let Some(path) = &options.sdc {
-        load_sdc(&mut ctx, path)?;
-        log(&format!("Loaded SDC constraints from {}", path.display()));
-        register_clock_names(&ctx)?
-    } else {
-        let target_mhz = options.freq_mhz.unwrap_or(DEFAULT_TARGET_MHZ);
-        let clocks = constrain_clocks(&mut ctx, target_mhz)?;
-        if options.timing_driven && clocks.is_empty() {
-            return Err(FlowError::NoClock);
-        }
-        log(&format!(
-            "Clocks {}, each without a constraint now at {target_mhz} MHz",
-            if clocks.is_empty() {
-                "no net".to_owned()
-            } else {
-                clocks.join(", ")
-            }
-        ));
-        clocks
-    };
+    let clocks = constrain(&mut ctx, options, log)?;
     ctx.live_cancelled()?;
 
     log("Placing with HeAP");
@@ -255,16 +237,54 @@ pub fn run(
     })
 }
 
-/// Parse and apply the PCF at `path`; returns one log line per command.
-fn apply_pcf(ctx: &mut Context, path: &Path) -> Result<Vec<String>, FlowError> {
-    let error = |message: String| FlowError::Pcf {
+/// The commands of the PCF at `path`, for [`apply_pcf`].
+pub fn read_pcf(path: &Path) -> Result<Vec<Located>, FlowError> {
+    let text = std::fs::read_to_string(path).map_err(|error| pcf_error(path, &error))?;
+    pcf::parse(&text).map_err(|error| pcf_error(path, &error))
+}
+
+/// Apply `commands` of the PCF at `path`, which only an error names.
+pub fn apply_pcf(
+    ctx: &mut Context,
+    path: &Path,
+    commands: &[Located],
+) -> Result<Vec<Applied>, FlowError> {
+    pcf::apply(ctx, commands).map_err(|error| pcf_error(path, &error))
+}
+
+fn pcf_error(path: &Path, error: &impl std::error::Error) -> FlowError {
+    FlowError::Pcf {
         path: path.to_path_buf(),
-        message,
-    };
-    let text = std::fs::read_to_string(path).map_err(|e| error(e.to_string()))?;
-    let commands = crate::pcf::parse(&text).map_err(|e| error(e.to_string()))?;
-    let applied = crate::pcf::apply(ctx, &commands).map_err(|e| error(e.to_string()))?;
-    Ok(applied.iter().map(ToString::to_string).collect())
+        message: error.to_string(),
+    }
+}
+
+/// Constrain the clocks of a packed design with the SDC of `options`, or else with its clock
+/// target; returns the names of the register clock nets. `log` receives what it did.
+pub fn constrain(
+    ctx: &mut Context,
+    options: &FlowOptions,
+    log: &mut dyn FnMut(&str),
+) -> Result<Vec<String>, FlowError> {
+    if let Some(path) = &options.sdc {
+        load_sdc(ctx, path)?;
+        log(&format!("Loaded SDC constraints from {}", path.display()));
+        return register_clock_names(ctx);
+    }
+    let target_mhz = options.freq_mhz.unwrap_or(DEFAULT_TARGET_MHZ);
+    let clocks = constrain_clocks(ctx, target_mhz)?;
+    if options.timing_driven && clocks.is_empty() {
+        return Err(FlowError::NoClock);
+    }
+    log(&format!(
+        "Clocks {}, each without a constraint now at {target_mhz} MHz",
+        if clocks.is_empty() {
+            "no net".to_owned()
+        } else {
+            clocks.join(", ")
+        }
+    ));
+    Ok(clocks)
 }
 
 /// Add the SDC at `path` to the constraints of a packed design.
