@@ -2,6 +2,7 @@ mod common;
 
 use common::{add_cell, add_net, drive, make_example_context, sink};
 
+use eisenjoch::chipdb::testutil::Neighbours;
 use eisenjoch::chipdb::{BelId, PipId, WireId};
 use eisenjoch::common::PlaceStrength;
 use eisenjoch::context::Context;

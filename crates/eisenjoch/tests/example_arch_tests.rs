@@ -3,7 +3,7 @@
 
 mod common;
 
-use eisenjoch::chipdb::testutil::{RawRecords, TileTypePod, TileWireDataPod};
+use eisenjoch::chipdb::testutil::{Neighbours, RawRecords, TileTypePod, TileWireDataPod};
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 

@@ -6,6 +6,7 @@
 
 mod common;
 
+use eisenjoch::chipdb::testutil::Neighbours;
 use eisenjoch::common::PlaceStrength;
 use eisenjoch::context::Context;
 use eisenjoch::netlist::{CellId, NetId, Property};

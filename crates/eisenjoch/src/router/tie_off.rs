@@ -8,7 +8,7 @@ use std::collections::VecDeque;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::net::{bind_net_tree, resolve_source_wire, source_wire_const_value, BindError};
-use crate::chipdb::{BelId, PipArc, PipId, WireId};
+use crate::chipdb::{BelId, Direction, EveryArc, PipArc, PipId, WireId};
 use crate::common::PlaceStrength;
 use crate::context::Context;
 use crate::netlist::{CellId, NetId, Property};
@@ -87,8 +87,9 @@ fn shortest_free_chain(
     let mut seen: FxHashSet<WireId> = targets.iter().copied().collect();
     let mut queue: VecDeque<WireId> = targets.iter().copied().collect();
     while let Some(wire) = queue.pop_front() {
-        for PipArc { pip, node, .. } in graph.uphill_of(wire) {
-            if ctx.pip_binding(pip).is_some() || !ctx.check_pip_avail(pip) {
+        let open = ctx.open_arcs(&EveryArc);
+        for PipArc { pip, node, .. } in graph.expand(Direction::Uphill, graph.node(wire), &open) {
+            if ctx.pip_binding(pip).is_some() {
                 continue;
             }
             let source = graph.wire(node);

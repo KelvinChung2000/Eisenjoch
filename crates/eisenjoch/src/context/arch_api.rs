@@ -2,7 +2,7 @@
 //! names so the ported placers and routers stay diffable against upstream. Without
 //! facts from the device, the behaviour follows `BaseArch`'s defaults.
 
-use crate::chipdb::{BelId, Loc, PipId, WireId};
+use crate::chipdb::{ArcFilter, BelId, Direction, EveryArc, Loc, PipId, WireId};
 use crate::common::DelayT;
 use crate::netlist::{CellId, CellPin, NetId, Property};
 
@@ -23,6 +23,25 @@ pub enum PinWireFault {
 pub struct BoolSettingError {
     pub name: Box<str>,
     pub value: Property,
+}
+
+/// The [`ArcFilter`] of a search for a route. See [`Context::open_arcs`].
+#[derive(Clone, Copy)]
+pub struct OpenArcs<'a, R> {
+    ctx: &'a Context,
+    region: &'a R,
+}
+
+impl<R: ArcFilter> ArcFilter for OpenArcs<'_, R> {
+    #[inline]
+    fn admits_tile(&self, tile: (i32, i32)) -> bool {
+        self.region.admits_tile(tile)
+    }
+
+    #[inline]
+    fn admits_pip(&self, pip: PipId) -> bool {
+        self.ctx.check_pip_avail(pip) && self.region.admits_pip(pip)
+    }
 }
 
 impl Context {
@@ -132,13 +151,21 @@ impl Context {
                 .is_none_or(|router| router.check_pip_avail(self, pip))
     }
 
+    /// The arcs whose pips [`Self::check_pip_avail`] allows now, in the tiles `region` admits.
+    #[inline]
+    pub fn open_arcs<'a, R: ArcFilter>(&'a self, region: &'a R) -> OpenArcs<'a, R> {
+        OpenArcs { ctx: self, region }
+    }
+
     /// Keep every net off the node of `wire`, by prohibiting each pip into or out of it.
     pub fn prohibit_wire(&mut self, wire: WireId) {
-        let node = self.chipdb.canonical_wire(wire);
-        self.prohibited_wires.insert(node);
+        self.prohibited_wires
+            .insert(self.chipdb.canonical_wire(wire));
         let graph = self.chipdb.routing_graph();
-        let arcs = graph.uphill_of(node).chain(graph.downhill_of(node));
-        self.prohibited_pips.extend(arcs.map(|arc| arc.pip));
+        for direction in [Direction::Uphill, Direction::Downhill] {
+            let arcs = graph.expand(direction, graph.node(wire), &EveryArc);
+            self.prohibited_pips.extend(arcs.map(|arc| arc.pip));
+        }
     }
 
     pub fn is_wire_prohibited(&self, wire: WireId) -> bool {

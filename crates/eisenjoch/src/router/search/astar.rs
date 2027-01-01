@@ -9,7 +9,7 @@ use std::collections::BinaryHeap;
 
 use rustc_hash::FxHashSet;
 
-use crate::chipdb::{ChipDb, NodeId, PipArc, PipId, WireId};
+use crate::chipdb::{ArcFilter, ChipDb, Direction, NodeId, PipArc, PipId, WireId};
 use crate::common::DelayT;
 use crate::context::Context;
 use crate::metrics::BoundingBox;
@@ -162,14 +162,14 @@ fn default_visit_limit_for_search(
     )
 }
 
-enum SearchRegion<'a> {
+pub(in crate::router) enum SearchRegion<'a> {
     Unbounded,
     Single(&'a BoundingBox),
     Mask(RegionMask),
 }
 
 /// Tiles covered by a union of boxes, stored over the union's bounding rectangle.
-struct RegionMask {
+pub(in crate::router) struct RegionMask {
     x0: i32,
     y0: i32,
     width: usize,
@@ -220,9 +220,9 @@ impl RegionMask {
     }
 }
 
-impl SearchRegion<'_> {
+impl ArcFilter for SearchRegion<'_> {
     #[inline]
-    fn contains(&self, (x, y): (i32, i32)) -> bool {
+    fn admits_tile(&self, (x, y): (i32, i32)) -> bool {
         match self {
             Self::Unbounded => true,
             Self::Single(bb) => bb.contains(x, y),
@@ -231,7 +231,7 @@ impl SearchRegion<'_> {
     }
 }
 
-fn build_search_region<'a>(
+pub(in crate::router) fn build_search_region<'a>(
     chipdb: &ChipDb,
     bboxes: &'a [BoundingBox],
 ) -> (SearchRegion<'a>, Option<usize>) {
@@ -372,6 +372,7 @@ fn search<M: PathCostModel>(
         ((x - dst_x).abs() + (y - dst_y).abs()) as usize
     };
     let (search_region, region_tiles) = build_search_region(chipdb, model.bboxes());
+    let open = ctx.open_arcs(&search_region);
     let max_visits = visit_limit.max_visits(|| {
         let nearest = src_wires.iter().map(|&src| distance(src)).min();
         default_visit_limit_for_search(grid_area(chipdb), nearest.unwrap_or(0), region_tiles)
@@ -432,41 +433,33 @@ fn search<M: PathCostModel>(
         }
         probe.count(|counters| counters.expanded += 1);
 
-        for arcs in graph.downhill(entry.node) {
-            if !search_region.contains(arcs.tile_xy()) {
+        for arc in graph.expand(Direction::Downhill, entry.node, &open) {
+            let PipArc { pip, node, .. } = arc;
+            let next_wire = graph.wire(node);
+            if model.is_blocked(ctx, next_wire) {
                 continue;
             }
-            for arc in arcs.iter() {
-                let PipArc { pip, node, .. } = arc;
-                if !ctx.check_pip_avail(pip) {
-                    continue;
-                }
-                let next_wire = graph.wire(node);
-                if model.is_blocked(ctx, next_wire) {
-                    continue;
-                }
 
-                let cost = entry.cost + PathCost::from(model.pip_cost(ctx, &arc));
-                let penalty = entry.penalty + PathCost::from(model.wire_penalty(ctx, next_wire));
-                if !visits.improve(node, cost, penalty, Some((pip, entry.node))) {
-                    continue;
-                }
-                if node == dst_node && stop == StopRule::DstTouched {
-                    finish = Some(cost + penalty);
-                    break 'search AStarExit::Reached;
-                }
-
-                let at = chipdb.pip_dst_tile_wire(pip);
-                let to_dst = model.heuristic(ctx, at, dst_wire);
-                probe.count(|counters| counters.pushes += 1);
-                heap.push(Reverse(QueueEntry {
-                    estimate: (cost + penalty).saturating_add(to_dst),
-                    cost,
-                    penalty,
-                    node,
-                    at,
-                }));
+            let cost = entry.cost + PathCost::from(model.pip_cost(ctx, &arc));
+            let penalty = entry.penalty + PathCost::from(model.wire_penalty(ctx, next_wire));
+            if !visits.improve(node, cost, penalty, Some((pip, entry.node))) {
+                continue;
             }
+            if node == dst_node && stop == StopRule::DstTouched {
+                finish = Some(cost + penalty);
+                break 'search AStarExit::Reached;
+            }
+
+            let at = chipdb.pip_dst_tile_wire(pip);
+            let to_dst = model.heuristic(ctx, at, dst_wire);
+            probe.count(|counters| counters.pushes += 1);
+            heap.push(Reverse(QueueEntry {
+                estimate: (cost + penalty).saturating_add(to_dst),
+                cost,
+                penalty,
+                node,
+                at,
+            }));
         }
     };
     AStarTrace {
@@ -545,6 +538,7 @@ where
     let graph = chipdb.routing_graph();
     let sink_node = graph.node(sink);
     let (search_region, region_tiles) = build_search_region(chipdb, model.bboxes());
+    let open = ctx.open_arcs(&search_region);
     let max_visits = visit_limit
         .max_visits(|| default_visit_limit_for_search(grid_area(chipdb), 0, region_tiles));
 
@@ -582,15 +576,8 @@ where
         if std::mem::replace(&mut visit.expanded, true) {
             continue;
         }
-        let arcs = graph
-            .uphill(entry.node)
-            .filter(|arcs| search_region.contains(arcs.tile_xy()))
-            .flat_map(|arcs| arcs.iter());
-        for arc in arcs {
+        for arc in graph.expand(Direction::Uphill, entry.node, &open) {
             let PipArc { pip, node, .. } = arc;
-            if !ctx.check_pip_avail(pip) {
-                continue;
-            }
             let next_wire = graph.wire(node);
             if model.is_blocked(ctx, next_wire) {
                 continue;

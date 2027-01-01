@@ -1,6 +1,6 @@
 mod common;
 
-use eisenjoch::chipdb::testutil::RawRecords;
+use eisenjoch::chipdb::testutil::{Neighbours, RawRecords};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use common::{add_net, context_with_fasm_names, fasm_section_for, make_context};

@@ -8,7 +8,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use zerocopy::FromZeros;
 
 use super::interconnect::{ClasslessPips, DelayBounds, PipDelays};
-use crate::chipdb::{ChipDb, NodeId, NodeMap, PipArc, RoutingGraph, WireId};
+use crate::chipdb::{ChipDb, Direction, EveryArc, NodeId, NodeMap, RoutingGraph, WireId};
 use crate::common::{BucketQueue, DelayT};
 
 /// Unknown sinks of one source from which a single search over all of them
@@ -50,12 +50,6 @@ impl Distance {
             late_ps: ps((self.0 >> 32) as u32),
         }
     }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Direction {
-    Downhill,
-    Uphill,
 }
 
 /// One Dijkstra search from an origin node.
@@ -120,21 +114,13 @@ impl Search {
     ) {
         self.frontier.pop();
         let direction = self.direction;
-        let mut relax = |arc: PipArc| {
+        for arc in graph.expand(direction, node, &EveryArc) {
             if let Some(delay) = delays[arc.class.index()] {
                 let distance = distance.plus(delay);
                 if self.relax(arc.node, distance) {
                     improved(arc.node, distance);
                 }
             }
-        };
-        match direction {
-            Direction::Downhill => graph
-                .downhill(node)
-                .for_each(|arcs| arcs.iter().for_each(&mut relax)),
-            Direction::Uphill => graph
-                .uphill(node)
-                .for_each(|arcs| arcs.iter().for_each(&mut relax)),
         }
     }
 }

@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use rustc_hash::FxHashMap;
 use thiserror::Error;
 
-use crate::chipdb::{PipId, WireId};
+use crate::chipdb::{Direction, EveryArc, PipId, WireId};
 use crate::common::{IdString, PlaceStrength};
 use crate::context::Context;
 use crate::netlist::{CellId, NetId, PortType, Property};
@@ -460,9 +460,9 @@ fn identity_pip(ctx: &Context, r: &RoutedPermutation) -> Option<PipId> {
                     && decoded.from == r.permutation.from.0
             })
     };
-    let siblings = chipdb
-        .routing_graph()
-        .downhill_of(chipdb.pip_src_wire(r.pip));
+    let graph = chipdb.routing_graph();
+    let source = graph.node(chipdb.pip_src_wire(r.pip));
+    let siblings = graph.expand(Direction::Downhill, source, &EveryArc);
     siblings.map(|arc| arc.pip).filter(is_identity).last()
 }
 

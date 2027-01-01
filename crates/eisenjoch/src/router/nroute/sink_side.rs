@@ -6,7 +6,7 @@
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 
-use crate::chipdb::{NodeId, PipArc, PipId};
+use crate::chipdb::{Direction, NodeId, PipArc, PipId};
 use crate::context::Context;
 
 use super::cost_to_go::{Reach, ReverseSearch};
@@ -115,27 +115,19 @@ impl<'a> SinkSide<'a> {
             return;
         }
         let penalty = to.penalty + PathCost::from(model.wire_penalty(ctx, wire));
-        for arcs in graph.uphill(to.node) {
-            let (x, y) = arcs.tile_xy();
-            if !model.bboxes()[0].contains(x, y) {
+        let open = ctx.open_arcs(&model.bboxes()[0]);
+        for arc in graph.expand(Direction::Uphill, to.node, &open) {
+            let PipArc { pip, node, .. } = arc;
+            let cost = to.cost + PathCost::from(model.pip_cost(ctx, &arc));
+            if !self
+                .visits
+                .improve(node, cost, penalty, Some((pip, to.node)))
+            {
                 continue;
             }
-            for arc in arcs.iter() {
-                let PipArc { pip, node, .. } = arc;
-                if !ctx.check_pip_avail(pip) {
-                    continue;
-                }
-                let cost = to.cost + PathCost::from(model.pip_cost(ctx, &arc));
-                if !self
-                    .visits
-                    .improve(node, cost, penalty, Some((pip, to.node)))
-                {
-                    continue;
-                }
-                self.open.push(Reverse((excess, cost + penalty, node)));
-                if let Some(ahead) = forward.get(node) {
-                    self.meet(node, ahead.score());
-                }
+            self.open.push(Reverse((excess, cost + penalty, node)));
+            if let Some(ahead) = forward.get(node) {
+                self.meet(node, ahead.score());
             }
         }
     }

@@ -2,7 +2,7 @@
 //! wire names. The example fabric's clock tree starts at pad `IO0` of tile (1, 0); its
 //! generator flags no BEL global, so the tests flag `IO0` in a copy of the database.
 
-use eisenjoch::chipdb::testutil::RawRecords;
+use eisenjoch::chipdb::testutil::{Neighbours, RawRecords};
 use eisenjoch::chipdb::{BelDataPod, BelId, ChipDb, WireId};
 use eisenjoch::common::PlaceStrength;
 use eisenjoch::context::Context;

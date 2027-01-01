@@ -8,7 +8,7 @@ use super::cost_to_go::CostToGo;
 use super::forward_field::ForwardField;
 use super::lent::{Lent, Slot};
 use super::node_distances::{NodeDistances, NodeEntry};
-use crate::chipdb::{NodeId, NodeMap};
+use crate::chipdb::{Direction, NodeId, NodeMap};
 use crate::common::DelayT;
 use crate::context::Context;
 use crate::router::search::astar::arc_cost;
@@ -358,15 +358,10 @@ impl Frontier {
         node: NodeId,
         potential: &Potential,
     ) {
-        for arcs in ctx.chipdb().routing_graph().uphill(node) {
-            let (x, y) = arcs.tile_xy();
-            if !cost_to_go.bbox.contains(x, y) {
-                continue;
-            }
-            for arc in arcs.iter() {
-                let distance = arrival + cost_to_go.weight.scale_cost(arc_cost(ctx, &arc));
-                self.offer(arc.node, distance, &cost_to_go.settled, potential);
-            }
+        let graph = ctx.chipdb().routing_graph();
+        for arc in graph.expand(Direction::Uphill, node, &cost_to_go.bbox) {
+            let distance = arrival + cost_to_go.weight.scale_cost(arc_cost(ctx, &arc));
+            self.offer(arc.node, distance, &cost_to_go.settled, potential);
         }
     }
 

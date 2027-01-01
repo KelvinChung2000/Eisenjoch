@@ -3,6 +3,7 @@
 
 mod common;
 
+use eisenjoch::chipdb::testutil::Neighbours;
 use eisenjoch::chipdb::{BelId, Loc, PipId, WireId, NOTIONAL_PIP_DELAY};
 use eisenjoch::common::{DelayQuad, DelayT, IdString, PlaceStrength};
 use eisenjoch::context::{BelBindError, BelLocation, BelPin, BoolSettingError, Context};

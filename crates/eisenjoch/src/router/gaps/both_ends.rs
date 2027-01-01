@@ -4,7 +4,7 @@ use std::cell::RefCell;
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 
-use crate::chipdb::{NodeId, PipId, RoutingGraph};
+use crate::chipdb::{Direction, EveryArc, NodeId, PipId, RoutingGraph};
 use crate::router::search::astar::PathCost;
 use crate::router::search::visits::Visits;
 
@@ -148,7 +148,7 @@ pub(super) fn cheapest_path(
                     best,
                     costs,
                     |from| {
-                        let arcs = graph.downhill(from).flat_map(|arcs| arcs.iter());
+                        let arcs = graph.expand(Direction::Downhill, from, &EveryArc);
                         arcs.map(|arc| Step {
                             pip: arc.pip,
                             reached: arc.node,
@@ -161,7 +161,7 @@ pub(super) fn cheapest_path(
                     best,
                     costs,
                     |from| {
-                        let arcs = graph.uphill(from).flat_map(|arcs| arcs.iter());
+                        let arcs = graph.expand(Direction::Uphill, from, &EveryArc);
                         arcs.map(move |arc| Step {
                             pip: arc.pip,
                             reached: arc.node,

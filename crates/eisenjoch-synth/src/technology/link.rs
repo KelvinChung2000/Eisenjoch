@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::mem;
 
-use eisenjoch_db::chipdb::{BelId, ChipDb, WireId};
+use eisenjoch_db::chipdb::{BelId, ChipDb, Direction, EveryArc, WireId};
 
 use super::TechnologyError;
 
@@ -86,7 +86,9 @@ fn sender_of(
             return Some(*sender);
         }
         for wire in mem::take(&mut front) {
-            let sources = graph.uphill_of(wire).map(|arc| graph.wire(arc.node));
+            let sources = graph
+                .expand(Direction::Uphill, graph.node(wire), &EveryArc)
+                .map(|arc| graph.wire(arc.node));
             front.extend(sources.filter(|&source| known.insert(source)));
         }
         if known.len() > MOST_WIRES {

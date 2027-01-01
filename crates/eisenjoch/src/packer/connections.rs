@@ -6,8 +6,8 @@ use std::sync::Arc;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::passes::CellTypePort;
-use crate::chipdb::{BelId, WireId};
-use crate::context::{meets_general_routing, BelPin, Context, Direction, MOST_DEDICATED_WIRES};
+use crate::chipdb::{BelId, Direction, EveryArc, WireId};
+use crate::context::{meets_general_routing, BelPin, Context, MOST_DEDICATED_WIRES};
 
 const PIN_DIR_INPUT: i32 = 0;
 /// The pips of a connection inside a site, such as the output and the input multiplexer.
@@ -194,7 +194,7 @@ fn dedicated_drivers(ctx: &Context, user: BelId, wire: WireId) -> Option<Vec<(Ra
                 (Rank { pips, distance }, pin)
             }));
         });
-        for arc in graph.uphill_of(wire) {
+        for arc in graph.expand(Direction::Uphill, graph.node(wire), &EveryArc) {
             let source = graph.wire(arc.node);
             if wires.iter().all(|&(_, wire)| wire != source) {
                 wires.push((pips + 1, source));
@@ -240,7 +240,9 @@ fn find_local(ctx: &Context, user: CellTypePort) -> FxHashMap<CellTypePort, Vec<
         for _ in 0..MOST_LOCAL_PIPS {
             let mut sources = Vec::new();
             for &wire in &wires {
-                let uphill = graph.uphill_of(wire).map(|arc| graph.wire(arc.node));
+                let uphill = graph
+                    .expand(Direction::Uphill, graph.node(wire), &EveryArc)
+                    .map(|arc| graph.wire(arc.node));
                 sources.extend(uphill.filter(|source| source.tile() == bel.tile()));
             }
             for &source in &sources {

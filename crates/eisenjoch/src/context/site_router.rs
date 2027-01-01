@@ -8,11 +8,11 @@ use std::sync::{Arc, Mutex};
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use super::dedicated_wires::{meets_general_routing, Direction};
+use super::dedicated_wires::meets_general_routing;
 use super::device::{PipClass, SiteArc, SitePlace, SiteWire, SiteWires, Wire};
 use super::luts::LutRole;
 use super::Context;
-use crate::chipdb::{BelId, PipId, WireId};
+use crate::chipdb::{BelId, Direction, PipId, WireId};
 use crate::common::IdString;
 use crate::netlist::{CellId, CellPin, NetId, PortType};
 

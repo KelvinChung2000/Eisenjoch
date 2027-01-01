@@ -2,7 +2,7 @@
 //! path that avoids other nets' claimed BEL pin wires? A sink is reported
 //! unreached only when a search drains; budget exits count as inconclusive.
 
-use crate::chipdb::{PipArc, WireId};
+use crate::chipdb::{Direction, PipArc, WireId};
 use crate::common::DelayT;
 use crate::context::Context;
 use crate::metrics::BoundingBox;
@@ -359,11 +359,7 @@ fn multi_target_search(
             break;
         }
 
-        for PipArc { pip, node, .. } in graph.downhill_of(wire) {
-            let (px, py) = chipdb.tile_xy(pip.tile());
-            if !bbox.contains(px, py) {
-                continue;
-            }
+        for PipArc { pip, node, .. } in graph.expand(Direction::Downhill, graph.node(wire), bbox) {
             let next = graph.wire(node);
             if ownership.owner(next).is_some_and(|owner| owner != pins.net) {
                 continue;

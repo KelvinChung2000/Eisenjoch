@@ -1,3 +1,4 @@
+use crate::chipdb::ArcFilter;
 use crate::context::{Context, Net};
 use crate::netlist::{CellId, NetId};
 
@@ -7,6 +8,13 @@ pub struct BoundingBox {
     pub y0: i32,
     pub x1: i32,
     pub y1: i32,
+}
+
+impl ArcFilter for BoundingBox {
+    #[inline]
+    fn admits_tile(&self, (x, y): (i32, i32)) -> bool {
+        self.contains(x, y)
+    }
 }
 
 impl BoundingBox {

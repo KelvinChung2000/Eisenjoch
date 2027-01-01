@@ -3,7 +3,23 @@
 pub use himbaechel_chipdb::chipdb::testutil::{PipRc, SyntheticChipDbBuilder, SyntheticWireRc};
 pub use himbaechel_chipdb::chipdb::{RawRecords, TileTypePod, TileWireDataPod};
 
-use super::ChipDb;
+use super::{ChipDb, Direction, EveryArc, PipArc, RoutingGraph, WireId};
+
+/// Every arc of the node of a wire, for tests that look around one wire.
+pub trait Neighbours {
+    fn downhill_of(&self, wire: WireId) -> impl Iterator<Item = PipArc> + '_;
+    fn uphill_of(&self, wire: WireId) -> impl Iterator<Item = PipArc> + '_;
+}
+
+impl Neighbours for RoutingGraph {
+    fn downhill_of(&self, wire: WireId) -> impl Iterator<Item = PipArc> + '_ {
+        self.expand(Direction::Downhill, self.node(wire), &EveryArc)
+    }
+
+    fn uphill_of(&self, wire: WireId) -> impl Iterator<Item = PipArc> + '_ {
+        self.expand(Direction::Uphill, self.node(wire), &EveryArc)
+    }
+}
 
 /// A 2x2 grid of one "LOGIC" tile type: bel "LUT0" (type "LUT6", pins I0 and O), wires
 /// "W0" (on I0) and "W1" (on O), one pip W0 -> W1. Speed grade "DEFAULT", fast/slow ps:

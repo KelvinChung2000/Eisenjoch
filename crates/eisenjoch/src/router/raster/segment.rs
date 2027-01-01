@@ -5,7 +5,7 @@ use std::cmp::Reverse;
 
 use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 
-use crate::chipdb::{ChipDb, PipArc, PipId, WireId};
+use crate::chipdb::{ChipDb, Direction, EveryArc, PipArc, PipId, WireId};
 use crate::common::DelayT;
 use crate::context::Context;
 use crate::metrics::BoundingBox;
@@ -140,7 +140,7 @@ fn representative_wire_in_tile(chipdb: &ChipDb, tile: i32) -> Option<WireId> {
     let graph = chipdb.routing_graph();
     let drivers = |&wire: &WireId| {
         graph
-            .uphill_of(wire)
+            .expand(Direction::Uphill, graph.node(wire), &EveryArc)
             .filter(|arc| chipdb.pip_dst_tile_wire(arc.pip) == wire)
             .count()
     };

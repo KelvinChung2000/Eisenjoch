@@ -295,7 +295,7 @@ mod tests {
     use super::super::costs::{scaled_wire_cost, EDGE_COST_LIMIT};
     use super::super::plans::Pass;
     use super::*;
-    use crate::chipdb::{testutil::make_test_chipdb, ChipDb};
+    use crate::chipdb::{testutil::make_test_chipdb, ChipDb, Direction, EveryArc};
     use crate::router::negotiation::{NegotiationCfg, NegotiationState};
     use rstest::rstest;
     use std::num::NonZeroU32;
@@ -317,12 +317,14 @@ mod tests {
             let sink_wire = graph.wire(graph.node(chipdb.pip_dst_wire(pip)));
             let mut wires = vec![sink_wire];
             let mut routes = Vec::new();
-            for last in graph.uphill_of(sink_wire) {
+            for last in graph.expand(Direction::Uphill, graph.node(sink_wire), &EveryArc) {
                 let middle = graph.wire(last.node);
-                let first = graph.uphill_of(middle).find(|first| {
-                    let root = graph.wire(first.node);
-                    !wires.contains(&root) && !used.contains(&root) && root != middle
-                });
+                let first = graph
+                    .expand(Direction::Uphill, last.node, &EveryArc)
+                    .find(|first| {
+                        let root = graph.wire(first.node);
+                        !wires.contains(&root) && !used.contains(&root) && root != middle
+                    });
                 let Some(first) = first else { continue };
                 if wires.contains(&middle) || used.contains(&middle) {
                     continue;

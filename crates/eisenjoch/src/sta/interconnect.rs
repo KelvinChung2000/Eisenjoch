@@ -11,8 +11,8 @@ use zerocopy::FromZeros;
 use super::delay_search::SearchedDelays;
 use super::{NetSink, PS_IN_NS};
 use crate::chipdb::{
-    ChipDb, NodeId, NodeMap, NodeTimingPod, PipId, PipTimingPod, RoutingGraph, TimingClass,
-    TimingValue, WireId,
+    ChipDb, Direction, EveryArc, NodeId, NodeMap, NodeTimingPod, PipId, PipTimingPod, RoutingGraph,
+    TimingClass, TimingValue, WireId,
 };
 use crate::common::DelayT;
 use crate::context::{Context, PinWireFault};
@@ -263,7 +263,7 @@ impl PipDelays {
             if delay.order() != order {
                 continue;
             }
-            for arc in graph.downhill(node).flat_map(|arcs| arcs.iter()) {
+            for arc in graph.expand(Direction::Downhill, node, &EveryArc) {
                 let Some(pip_delay) = delays[arc.class.index()] else {
                     continue;
                 };

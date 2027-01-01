@@ -6,7 +6,7 @@
 use rustc_hash::FxHashMap;
 
 use super::{BelPin, Context};
-use crate::chipdb::{BelId, WireId};
+use crate::chipdb::{BelId, Direction, EveryArc, WireId};
 use crate::common::IdString;
 use crate::netlist::{CellId, NetId};
 
@@ -71,7 +71,7 @@ fn sole_drivers(ctx: &Context, wire: WireId) -> Vec<WireId> {
     let graph = chipdb.routing_graph();
     let sole_driver = |wire: WireId| {
         let mut drivers = graph
-            .uphill_of(wire)
+            .expand(Direction::Uphill, graph.node(wire), &EveryArc)
             .map(|arc| graph.wire(arc.node))
             .filter(|&driver| chipdb.wire_constant(driver) == 0);
         let first = drivers.next()?;

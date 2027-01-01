@@ -16,7 +16,7 @@ use super::plans::{Negotiated, Negotiation, NetMargins, NetPlan};
 use super::route_tree::{kept_routes, legal_routes, plan_delay, plan_parents, tree_parents};
 use super::timing::TimingDriven;
 use super::NRouteState;
-use crate::chipdb::{NodeId, NodeMap, PipArc, PipId, WireId};
+use crate::chipdb::{Direction, EveryArc, NodeId, NodeMap, PipId, WireId};
 use crate::common::{BucketQueue, DelayT};
 use crate::context::Context;
 use crate::netlist::{CellPin, NetId};
@@ -430,7 +430,7 @@ impl Repair<'_> {
         let mut radius_ps = added_ps.max(target.current.late_ps / 2);
         let mut partial = None;
         let pips = loop {
-            let more_beyond = space.grow(behind, Toward::Source, radius_ps, |_| true);
+            let more_beyond = space.grow(behind, Direction::Uphill, radius_ps, |_| true);
             match space.detour(ahead, behind, radius_ps, target) {
                 Some(Detour::Clears(pips)) => break Some(pips),
                 Some(Detour::Shortens(pips)) if budget == SetupBudget::Slack => {
@@ -512,12 +512,6 @@ enum Detour {
     Clears(Vec<PipId>),
     /// Only shrinks the violation, as far as it can.
     Shortens(Vec<PipId>),
-}
-
-#[derive(Clone, Copy)]
-enum Toward {
-    Sink,
-    Source,
 }
 
 /// The fastest route found from the origins of a search to one node, and the
@@ -631,19 +625,20 @@ impl FreeSpace<'_> {
     fn grow(
         &self,
         routes: &mut FastestRoutes,
-        toward: Toward,
+        direction: Direction,
         radius_ps: DelayT,
         within: impl Fn(NodeId) -> bool,
     ) -> bool {
         let graph = self.ctx.chipdb().routing_graph();
+        let open = self.ctx.open_arcs(&EveryArc);
         while let Some(Reached { node, delay, .. }) = routes.nearest() {
             if delay.late_ps > radius_ps {
                 return true;
             }
             routes.frontier.pop();
-            let mut relax = |arc: PipArc| {
+            for arc in graph.expand(direction, node, &open) {
                 let Some(arc_delay) = self.arc_delays[arc.class.index()] else {
-                    return;
+                    continue;
                 };
                 let next = Reached {
                     node: arc.node,
@@ -653,18 +648,9 @@ impl FreeSpace<'_> {
                 if routes.is_improved_by(next.node, next.delay)
                     && within(next.node)
                     && self.is_free(graph.wire(next.node))
-                    && self.ctx.check_pip_avail(arc.pip)
                 {
                     routes.reach(next);
                 }
-            };
-            match toward {
-                Toward::Sink => graph
-                    .downhill(node)
-                    .for_each(|arcs| arcs.iter().for_each(&mut relax)),
-                Toward::Source => graph
-                    .uphill(node)
-                    .for_each(|arcs| arcs.iter().for_each(&mut relax)),
             }
         }
         false
@@ -687,7 +673,7 @@ impl FreeSpace<'_> {
             .map(|(&wire, &delay)| (graph.node(wire), delay))
             .collect();
         self.start(ahead, &tree);
-        self.grow(ahead, Toward::Sink, DelayT::MAX, |node| {
+        self.grow(ahead, Direction::Downhill, DelayT::MAX, |node| {
             behind.within(node, radius_ps).is_some()
         });
         let through: Vec<(DelayBounds, NodeId)> = ahead

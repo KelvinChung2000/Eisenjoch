@@ -7,7 +7,7 @@ mod node_map;
 pub mod tile_template;
 
 pub use database::{compiled_constids, ChipDb};
-pub use graph::{ArcClass, NodeId, PipArc, RoutingGraph, TileArcs};
+pub use graph::{ArcClass, ArcFilter, Direction, EveryArc, NodeId, PipArc, RoutingGraph};
 pub use himbaechel_chipdb::chipdb::{
     parse_constids_inc, BelDataPod, BelId, BelPinPod, CellPinRegArcPod, ChipDbError, FormatVersion,
     Loc, NameError, NameKind, NodeTimingPod, PackageError, PackageSites, Pad, PipDataPod, PipId,

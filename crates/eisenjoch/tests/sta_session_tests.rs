@@ -4,7 +4,7 @@ use std::fmt::Write;
 
 use common::{add_cell, add_net, drive, fixture_context, sink};
 
-use eisenjoch::chipdb::testutil::{make_test_chipdb_with_wire_rc, SyntheticWireRc};
+use eisenjoch::chipdb::testutil::{make_test_chipdb_with_wire_rc, Neighbours, SyntheticWireRc};
 use eisenjoch::chipdb::{BelId, PipId, TimingValue, WireId};
 use eisenjoch::common::{ClockEdge, DelayT, PlaceStrength};
 use eisenjoch::context::Context;

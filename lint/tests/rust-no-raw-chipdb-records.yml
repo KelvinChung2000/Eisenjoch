@@ -8,4 +8,5 @@ valid:
     }
 invalid:
   - "use crate::chipdb::testutil::RawRecords;"
+  - "use crate::chipdb::testutil::Neighbours;"
   - "use himbaechel_chipdb::chipdb::ChipDb;"

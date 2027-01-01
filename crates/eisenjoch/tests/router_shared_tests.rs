@@ -1,5 +1,6 @@
 mod common;
 
+use eisenjoch::chipdb::testutil::Neighbours;
 use eisenjoch::chipdb::{BelId, PipId, WireId};
 use eisenjoch::common::{DelayT, PlaceStrength};
 use eisenjoch::netlist::{NetId, PortType};

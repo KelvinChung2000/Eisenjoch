@@ -3,7 +3,7 @@
 
 use super::common::{bound_cells, PinOwnership};
 use super::sorted::Candidate;
-use crate::chipdb::{BelId, PipArc, WireId};
+use crate::chipdb::{BelId, Direction, EveryArc, PipArc, WireId};
 use crate::context::Context;
 use crate::netlist::{CellId, CellPin, NetId};
 use rustc_hash::FxHashMap;
@@ -22,7 +22,7 @@ fn local_hops(
         return 0;
     }
     let downhill: Vec<WireId> = graph
-        .downhill_of(from)
+        .expand(Direction::Downhill, graph.node(from), &EveryArc)
         .map(|arc| graph.wire(arc.node))
         .filter(|&wire| {
             let node = ctx.chipdb().canonical_wire(wire);
@@ -33,7 +33,8 @@ fn local_hops(
         return 1;
     }
     let meets = |arc: PipArc| downhill.contains(&graph.wire(arc.node));
-    match graph.uphill_of(to).any(meets) {
+    let mut uphill = graph.expand(Direction::Uphill, graph.node(to), &EveryArc);
+    match uphill.any(meets) {
         true => 2,
         false => 3,
     }
@@ -129,11 +130,12 @@ impl AccessDemand {
                 continue;
             };
             choices.clear();
-            if driver == CellPin::new(cell, port) {
-                choices.extend(graph.downhill_of(pin.id()).map(|arc| graph.wire(arc.node)));
-            } else {
-                choices.extend(graph.uphill_of(pin.id()).map(|arc| graph.wire(arc.node)));
-            }
+            let direction = match driver == CellPin::new(cell, port) {
+                true => Direction::Downhill,
+                false => Direction::Uphill,
+            };
+            let arcs = graph.expand(direction, graph.node(pin.id()), &EveryArc);
+            choices.extend(arcs.map(|arc| graph.wire(arc.node)));
             choices.sort_unstable_by_key(|w| (w.tile(), w.index()));
             choices.dedup();
             let share = 1.0 / choices.len().max(1) as f64;

@@ -5,6 +5,7 @@
 
 mod build;
 mod bundles;
+mod expansion;
 mod nodes;
 
 use std::ops::Range;
@@ -13,6 +14,7 @@ use std::sync::Mutex;
 use zerocopy::{FromBytes, FromZeros, Immutable, IntoBytes, KnownLayout};
 
 use self::build::{build_arcs, BuiltArcs};
+pub use self::expansion::{ArcFilter, Direction, EveryArc};
 use self::nodes::Nodes;
 use super::{ChipDb, PipId, TimingClass, WireId};
 
@@ -89,7 +91,7 @@ struct PipClass {
 
 /// The arcs of one node whose pips sit in one tile.
 #[derive(Clone, Copy, Debug)]
-pub struct TileArcs<'a> {
+struct TileArcs<'a> {
     x: i16,
     y: i16,
     tile: i32,
@@ -99,12 +101,12 @@ pub struct TileArcs<'a> {
 
 impl<'a> TileArcs<'a> {
     #[inline]
-    pub fn tile_xy(&self) -> (i32, i32) {
+    fn tile_xy(&self) -> (i32, i32) {
         (i32::from(self.x), i32::from(self.y))
     }
 
     #[inline]
-    pub fn iter(&self) -> impl Iterator<Item = PipArc> + 'a {
+    fn iter(&self) -> impl Iterator<Item = PipArc> + 'a {
         let tile = self.tile;
         let arcs = self.nodes.iter().zip(self.pips);
         arcs.map(move |(&node, &PipClass { pip, class })| PipArc {
@@ -374,30 +376,6 @@ impl RoutingGraph {
     pub fn wire(&self, node: NodeId) -> WireId {
         self.nodes.wires[node.index()]
     }
-
-    /// The pips the node drives, each with the node it leads to.
-    #[inline]
-    pub fn downhill(&self, node: NodeId) -> impl Iterator<Item = TileArcs<'_>> {
-        self.downhill.of(node, self.width, &self.pips)
-    }
-
-    /// The pips driving the node, each with the node it comes from.
-    #[inline]
-    pub fn uphill(&self, node: NodeId) -> impl Iterator<Item = TileArcs<'_>> {
-        self.uphill.of(node, self.width, &self.pips)
-    }
-
-    /// [`Self::downhill`] of the node of `wire`, arc by arc.
-    #[inline]
-    pub fn downhill_of(&self, wire: WireId) -> impl Iterator<Item = PipArc> + '_ {
-        self.downhill(self.node(wire)).flat_map(|arcs| arcs.iter())
-    }
-
-    /// [`Self::uphill`] of the node of `wire`, arc by arc.
-    #[inline]
-    pub fn uphill_of(&self, wire: WireId) -> impl Iterator<Item = PipArc> + '_ {
-        self.uphill(self.node(wire)).flat_map(|arcs| arcs.iter())
-    }
 }
 
 #[cfg(test)]
@@ -439,20 +417,56 @@ mod tests {
                 up.extend(info.pips_uphill.get().iter().map(pip).map(driver));
             });
             arcs += up.len();
-            let flat = |tiles: Vec<TileArcs>| -> Vec<(PipId, NodeId, TimingClass)> {
-                let in_tile = |arcs: &TileArcs| {
-                    arcs.iter()
-                        .all(|arc| chipdb.tile_xy(arc.pip.tile()) == arcs.tile_xy())
-                };
-                assert!(tiles.iter().all(in_tile));
-                let arcs = tiles.iter().flat_map(TileArcs::iter);
-                arcs.map(|arc| (arc.pip, arc.node, graph.timing_classes()[arc.class.index()]))
-                    .collect()
+            let listed = |direction| -> Vec<(PipId, NodeId, TimingClass)> {
+                let class = |arc: PipArc| graph.timing_classes()[arc.class.index()];
+                let arcs = graph.expand(direction, node, &EveryArc);
+                arcs.map(|arc| (arc.pip, arc.node, class(arc))).collect()
             };
-            assert_eq!(flat(graph.downhill(node).collect()), down);
-            assert_eq!(flat(graph.uphill(node).collect()), up);
+            assert_eq!(listed(Direction::Downhill), down);
+            assert_eq!(listed(Direction::Uphill), up);
         }
         assert_eq!(arcs, chipdb.pips().count());
+    }
+
+    enum Without {
+        Tile((i32, i32)),
+        Pip(PipId),
+    }
+
+    impl ArcFilter for Without {
+        fn admits_tile(&self, tile: (i32, i32)) -> bool {
+            !matches!(self, Self::Tile(out) if *out == tile)
+        }
+
+        fn admits_pip(&self, pip: PipId) -> bool {
+            !matches!(self, Self::Pip(out) if *out == pip)
+        }
+    }
+
+    #[rstest]
+    fn an_expansion_leaves_out_what_its_filter_does_not_admit(
+        #[values(Direction::Downhill, Direction::Uphill)] direction: Direction,
+    ) {
+        let chipdb = load("example.bin");
+        let graph = chipdb.routing_graph();
+        for node in (0..graph.nodes() as u32).map(NodeId::from_raw) {
+            let all: Vec<PipArc> = graph.expand(direction, node, &EveryArc).collect();
+            let Some(&PipArc { pip, .. }) = all.last() else {
+                continue;
+            };
+            let admitted =
+                |filter| -> Vec<PipArc> { graph.expand(direction, node, &filter).collect() };
+            let without = |is_out: &dyn Fn(PipId) -> bool| -> Vec<PipArc> {
+                let arcs = all.iter().copied();
+                arcs.filter(|arc| !is_out(arc.pip)).collect()
+            };
+            assert_eq!(admitted(Without::Pip(pip)), without(&|other| other == pip));
+            let tile = chipdb.tile_xy(pip.tile());
+            assert_eq!(
+                admitted(Without::Tile(tile)),
+                without(&|other| other.tile() == pip.tile())
+            );
+        }
     }
 
     #[test]
@@ -461,7 +475,9 @@ mod tests {
         let graph = chipdb.routing_graph();
         let has_arcs = |&wire: &WireId| {
             let node = graph.node(wire);
-            graph.downhill(node).chain(graph.uphill(node)).count() > 0
+            [Direction::Downhill, Direction::Uphill]
+                .into_iter()
+                .any(|direction| graph.expand(direction, node, &EveryArc).next().is_some())
         };
         let (connected, isolated): (Vec<_>, Vec<_>) = chipdb.wires().partition(has_arcs);
         assert!(!connected.is_empty() && !isolated.is_empty());

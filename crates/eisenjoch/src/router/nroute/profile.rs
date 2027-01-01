@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use rustc_hash::{FxHashMap, FxHashSet, FxHasher};
 
-use crate::chipdb::{PipArc, PipId, WireId};
+use crate::chipdb::{Direction, PipArc, PipId, WireId};
 use crate::common::DelayT;
 use crate::context::Context;
 use crate::netlist::NetId;
@@ -26,7 +26,8 @@ use super::two_heap::ForwardResult;
 use crate::router::negotiation::NegotiationState;
 use crate::router::net::RoutePlan;
 use crate::router::search::astar::{
-    astar_search, AStarExit, AStarOptions, AStarResult, PathCost, PathCostModel, VisitBudget,
+    astar_search, build_search_region, AStarExit, AStarOptions, AStarResult, PathCost,
+    PathCostModel, VisitBudget,
 };
 use crate::router::search::probe::SearchCounters;
 
@@ -649,11 +650,6 @@ pub fn scan_overused_connections<'a>(
     session.profile.pass_connections.push(pass);
 }
 
-fn in_region(ctx: &Context, bboxes: &[BoundingBox], pip: PipId) -> bool {
-    let (x, y) = ctx.chipdb().tile_xy(pip.tile());
-    bboxes.is_empty() || bboxes.iter().any(|bb| bb.contains(x, y))
-}
-
 /// Exact cost to `sink` of every node that reaches it under `model`'s edge
 /// costs, walking the forward edges backwards: the region test is on the
 /// pip's tile and a blocked node has no incoming edge.
@@ -663,6 +659,8 @@ fn backward_distances<M: PathCostModel>(
     sink: WireId,
 ) -> FxHashMap<WireId, PathCost> {
     let graph = ctx.chipdb().routing_graph();
+    let (region, _) = build_search_region(ctx.chipdb(), model.bboxes());
+    let open = ctx.open_arcs(&region);
     let mut dist: FxHashMap<WireId, PathCost> = FxHashMap::default();
     let mut heap = BinaryHeap::new();
     dist.insert(sink, 0);
@@ -672,11 +670,7 @@ fn backward_distances<M: PathCostModel>(
         if dist[&node] < d || model.is_blocked(ctx, node) {
             continue;
         }
-        for arc in graph.uphill_of(node) {
-            let pip = arc.pip;
-            if !in_region(ctx, model.bboxes(), pip) || !ctx.check_pip_avail(pip) {
-                continue;
-            }
+        for arc in graph.expand(Direction::Uphill, graph.node(node), &open) {
             let from = graph.wire(arc.node);
             let next = d
                 + PathCost::from(model.pip_cost(ctx, &arc))
@@ -698,21 +692,18 @@ fn consistency_checks<M: PathCostModel>(
 ) -> u32 {
     let chipdb = ctx.chipdb();
     let graph = chipdb.routing_graph();
+    let (region, _) = build_search_region(chipdb, model.bboxes());
     let mut checks = 0u32;
     for node in nodes {
         let bound = model.heuristic(ctx, node, sink);
-        for arc in graph.downhill_of(node) {
-            let pip = arc.pip;
-            if !in_region(ctx, model.bboxes(), pip) {
-                continue;
-            }
+        for arc in graph.expand(Direction::Downhill, graph.node(node), &region) {
             let next = graph.wire(arc.node);
             if model.is_blocked(ctx, next) {
                 continue;
             }
             let edge = PathCost::from(model.pip_cost(ctx, &arc))
                 + PathCost::from(model.wire_penalty(ctx, next));
-            let next_bound = model.heuristic(ctx, chipdb.pip_dst_tile_wire(pip), sink);
+            let next_bound = model.heuristic(ctx, chipdb.pip_dst_tile_wire(arc.pip), sink);
             assert!(
                 bound <= edge.saturating_add(next_bound),
                 "h is consistent on {node:?} -> {next:?} toward {sink:?}: {bound} > {edge} + {next_bound}"

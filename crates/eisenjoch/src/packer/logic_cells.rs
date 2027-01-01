@@ -12,7 +12,7 @@ use super::{PackerError, GND_NET, VCC_NET};
 use crate::chipdb::device_section::{
     ConfiguredCell, LogicCell, OptionalPin, RegisterCell, TableCell,
 };
-use crate::chipdb::WireId;
+use crate::chipdb::{Direction, EveryArc, WireId};
 use crate::common::IdString;
 use crate::context::{Context, PinWireFault};
 use crate::netlist::{CellId, CellPin, NetId, PortType, Property};
@@ -199,7 +199,8 @@ fn reaches_constant_locally(ctx: &Context, pin: CellPin, const_id: i32) -> bool 
     let graph = chipdb.routing_graph();
     candidates.into_iter().all(|wire| {
         wire.is_some_and(|wire| {
-            graph.uphill_of(wire).any(|arc| {
+            let mut drivers = graph.expand(Direction::Uphill, graph.node(wire), &EveryArc);
+            drivers.any(|arc| {
                 let source = chipdb.wire_constant(graph.wire(arc.node));
                 chipdb.constid_canon(source) == const_id
             })

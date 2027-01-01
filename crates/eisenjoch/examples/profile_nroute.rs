@@ -14,6 +14,7 @@ mod common;
 
 use common::{bels_by_nextpnr_name, load_chipdb, packed_context, required, unpacked_context};
 use eisenjoch::checkpoint::{self, Checkpoint};
+use eisenjoch::chipdb::{Direction, EveryArc};
 use eisenjoch::common::PlaceStrength;
 use eisenjoch::context::{fixup_lut_pairs, Context};
 use eisenjoch::env::{choice, flag, var};
@@ -134,8 +135,10 @@ fn write_graph(ctx: &Context, out: &Path) {
     let pips = chipdb.pips().count();
     let mut degrees: BTreeMap<usize, usize> = BTreeMap::new();
     let mut nodes = 0usize;
-    for node in chipdb.wires() {
-        let degree = chipdb.routing_graph().downhill_of(node).count();
+    let graph = chipdb.routing_graph();
+    for wire in chipdb.wires() {
+        let arcs = graph.expand(Direction::Downhill, graph.node(wire), &EveryArc);
+        let degree = arcs.count();
         *degrees.entry(degree).or_default() += 1;
         nodes += 1;
     }

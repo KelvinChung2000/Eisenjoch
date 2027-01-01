@@ -3,11 +3,12 @@
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use super::dedicated_wires::Direction;
 use super::luts::{LutPorts, LutRole};
 use super::Context;
 use crate::chipdb::device_section::{self, Contexts, LogicCell};
-use crate::chipdb::{BelDataPod, BelId, ChipDb, PackageError, PipDataPod, PipId, WireId};
+use crate::chipdb::{
+    BelDataPod, BelId, ChipDb, Direction, PackageError, PipDataPod, PipId, WireId,
+};
 use crate::common::{IdString, IdStringPool};
 use crate::netlist::{CellId, PortType};
 

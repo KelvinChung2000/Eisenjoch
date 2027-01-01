@@ -9,7 +9,7 @@ rule:
   any:
     - kind: identifier
     - kind: type_identifier
-  regex: '^(RawRecords|himbaechel_chipdb|himbaechel_device)$'
+  regex: '^(RawRecords|Neighbours|himbaechel_chipdb|himbaechel_device)$'
   not:
     inside:
       kind: mod_item

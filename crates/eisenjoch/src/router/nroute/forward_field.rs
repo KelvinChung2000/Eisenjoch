@@ -10,7 +10,7 @@ use std::collections::BinaryHeap;
 
 use zerocopy::FromZeros;
 
-use crate::chipdb::{NodeId, NodeMap, WireId};
+use crate::chipdb::{Direction, NodeId, NodeMap, WireId};
 use crate::common::DelayT;
 use crate::context::Context;
 use crate::metrics::BoundingBox;
@@ -284,15 +284,9 @@ impl ForwardField {
         let Reverse(entry) = scratch.queue.pop().expect("the queue holds a live entry");
         self.settles += 1;
         let arrival = entry.distance() + self.floor_penalty.get();
-        for arcs in graph.downhill(entry.node()) {
-            let (x, y) = arcs.tile_xy();
-            if !self.bbox.contains(x, y) {
-                continue;
-            }
-            for arc in arcs.iter() {
-                let distance = arrival + self.weight.scale_cost(arc_cost(ctx, &arc));
-                scratch.offer(arc.node, distance);
-            }
+        for arc in graph.expand(Direction::Downhill, entry.node(), &self.bbox) {
+            let distance = arrival + self.weight.scale_cost(arc_cost(ctx, &arc));
+            scratch.offer(arc.node, distance);
         }
         entry
     }

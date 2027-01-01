@@ -10,7 +10,7 @@ use std::sync::{OnceLock, RwLock};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::{Context, PinWireFault};
-use crate::chipdb::{BelId, NodeId, RoutingGraph, WireId};
+use crate::chipdb::{BelId, Direction, EveryArc, NodeId, RoutingGraph, WireId};
 use crate::netlist::{CellPin, PortType};
 
 /// The routability rule of `isBelLocationValid`, with each `(source, sink)` search cached. A GND or VCC net starts from every
@@ -31,8 +31,8 @@ struct Hub {
 
 impl Hub {
     fn new(graph: &RoutingGraph) -> Self {
-        let downhill = |node| graph.downhill(node).flat_map(|arcs| arcs.iter());
-        let uphill = |node| graph.uphill(node).flat_map(|arcs| arcs.iter());
+        let downhill = |node| graph.expand(Direction::Downhill, node, &EveryArc);
+        let uphill = |node| graph.expand(Direction::Uphill, node, &EveryArc);
         let hub = (0..graph.nodes() as u32)
             .map(NodeId::from_raw)
             .max_by_key(|&node| downhill(node).count() * uphill(node).count());
@@ -186,7 +186,7 @@ fn downhill_of(
     let mut visited: FxHashSet<WireId> = stack.iter().copied().collect();
     std::iter::from_fn(move || {
         let wire = stack.pop()?;
-        for arc in graph.downhill_of(wire) {
+        for arc in graph.expand(Direction::Downhill, graph.node(wire), &EveryArc) {
             let next = graph.wire(arc.node);
             if visited.insert(next) {
                 stack.push(next);

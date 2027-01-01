@@ -10,7 +10,7 @@ use std::collections::BinaryHeap;
 
 use rustc_hash::FxHashSet;
 
-use crate::chipdb::{NodeId, PipArc, PipId, WireId};
+use crate::chipdb::{Direction, NodeId, PipArc, PipId, WireId};
 use crate::common::DelayT;
 use crate::context::Context;
 
@@ -193,28 +193,23 @@ impl<M: PathCostModel> Search<'_, M> {
     fn expand(&mut self, reverse: &ReverseSearch, from: Arrival) {
         let ctx = self.ctx;
         let graph = ctx.chipdb().routing_graph();
-        for arcs in graph.downhill(from.node) {
-            let (x, y) = arcs.tile_xy();
-            if !self.model.bboxes()[0].contains(x, y) {
+        let open = ctx.open_arcs(&self.model.bboxes()[0]);
+        for arc in graph.expand(Direction::Downhill, from.node, &open) {
+            let PipArc { pip, node, .. } = arc;
+            if reverse.holds_source(node) {
                 continue;
             }
-            for arc in arcs.iter() {
-                let PipArc { pip, node, .. } = arc;
-                if reverse.holds_source(node) || !ctx.check_pip_avail(pip) {
-                    continue;
-                }
-                let next = graph.wire(node);
-                if self.model.is_blocked(ctx, next) {
-                    continue;
-                }
-                let arrival = Arrival {
-                    node,
-                    cost: from.cost + PathCost::from(self.model.pip_cost(ctx, &arc)),
-                    penalty: from.penalty + PathCost::from(self.model.wire_penalty(ctx, next)),
-                };
-                if self.record(arrival, Some((pip, from.node))) {
-                    self.offer(reverse, arrival);
-                }
+            let next = graph.wire(node);
+            if self.model.is_blocked(ctx, next) {
+                continue;
+            }
+            let arrival = Arrival {
+                node,
+                cost: from.cost + PathCost::from(self.model.pip_cost(ctx, &arc)),
+                penalty: from.penalty + PathCost::from(self.model.wire_penalty(ctx, next)),
+            };
+            if self.record(arrival, Some((pip, from.node))) {
+                self.offer(reverse, arrival);
             }
         }
     }
