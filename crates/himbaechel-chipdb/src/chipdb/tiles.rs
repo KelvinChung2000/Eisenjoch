@@ -3,6 +3,16 @@
 use super::{BelDataPod, BelId, BelPinPod, BelPinRefPod, ChipDb, PipDataPod, RawRecords, WireId};
 
 impl ChipDb {
+    /// The canonical wire of the node behind each pip that drives the node of `wire`. It reads
+    /// only this node, for a program that looks at too few nodes to pay for a routing graph.
+    pub fn driver_wires(&self, wire: WireId) -> Vec<WireId> {
+        let mut drivers = Vec::new();
+        self.pips_uphill_cb(wire, |pip| {
+            drivers.push(self.canonical_wire(self.pip_src_wire(pip)));
+        });
+        drivers
+    }
+
     pub fn num_bels_in_tile(&self, tile: i32) -> usize {
         self.tile_type(tile).bels.len()
     }

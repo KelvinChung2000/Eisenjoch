@@ -1,6 +1,6 @@
 use std::mem;
 
-use eisenjoch_db::chipdb::{BelId, ChipDb, DeviceMap, DeviceSet, Direction, EveryArc, WireId};
+use eisenjoch_db::chipdb::{BelId, ChipDb, DeviceMap, DeviceSet, WireId};
 
 use super::TechnologyError;
 
@@ -76,7 +76,6 @@ fn sender_of(
     bel: usize,
     input: WireId,
 ) -> Option<usize> {
-    let graph = database.routing_graph();
     let mut known = DeviceSet::from_iter([input]);
     let mut front = vec![input];
     for _ in 0..=MOST_PIPS {
@@ -85,9 +84,7 @@ fn sender_of(
             return Some(*sender);
         }
         for wire in mem::take(&mut front) {
-            let sources = graph
-                .expand(Direction::Uphill, graph.node(wire), &EveryArc)
-                .map(|arc| graph.wire(arc.node));
+            let sources = database.driver_wires(wire).into_iter();
             front.extend(sources.filter(|&source| known.insert(source)));
         }
         if known.len() > MOST_WIRES {

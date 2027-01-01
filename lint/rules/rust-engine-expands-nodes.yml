@@ -1,0 +1,9 @@
+id: rust-engine-expands-nodes
+language: Rust
+severity: error
+message: The engine walks the fabric without the routing graph.
+note: Call `RoutingGraph::expand`. `driver_wires` is for synthesis, which builds no routing graph.
+files: ['crates/eisenjoch/src/**/*.rs']
+rule:
+  kind: field_identifier
+  regex: '^driver_wires$'

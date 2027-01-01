@@ -1,0 +1,5 @@
+id: rust-engine-expands-nodes
+valid:
+  - "fn f() { let arcs = graph.expand(Direction::Uphill, node, &EveryArc); }"
+invalid:
+  - "fn f() { let drivers = chipdb.driver_wires(wire); }"
