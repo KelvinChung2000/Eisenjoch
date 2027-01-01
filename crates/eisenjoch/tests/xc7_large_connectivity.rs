@@ -2,7 +2,7 @@
 //! `.bin` that `chip_database/` builds.
 
 use eisenjoch::chipdb::testutil::{Neighbours, RawRecords};
-use eisenjoch::chipdb::{ChipDb, WireId};
+use eisenjoch::chipdb::{ChipDb, DeviceSet, WireId};
 use rstest::rstest;
 use rustc_hash::FxHashSet;
 use std::collections::VecDeque;
@@ -114,7 +114,7 @@ fn left_io_reaches_right_io() {
             .collect()
     };
     let source = io_wires(left, "IO0_O")[0];
-    let sinks: FxHashSet<WireId> = io_wires(right, "IO0_I").into_iter().collect();
+    let sinks: DeviceSet<WireId> = io_wires(right, "IO0_I").into_iter().collect();
     assert!(!sinks.is_empty(), "the right column has IO0_I sinks");
 
     let cap = eisenjoch::env::var("BFS_CAP").unwrap_or(BFS_CAP);

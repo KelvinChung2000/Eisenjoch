@@ -10,12 +10,10 @@ mod segment;
 
 use std::time::{Duration, Instant};
 
-use rustc_hash::FxHashSet;
-
 use super::net::{collect_sink_wires, net_fully_routed};
 use super::scope::RouteScope;
 use super::RouterError;
-use crate::chipdb::{ChipDb, PipId, WireId};
+use crate::chipdb::{ChipDb, DeviceSet, PipId, WireId};
 use crate::context::Context;
 use crate::netlist::NetId;
 use exclusive::route_nets_exclusive;
@@ -65,7 +63,7 @@ fn sort_by_distance(chipdb: &ChipDb, source: WireId, sinks: &mut [WireId]) {
 
 /// Adds the path to `sink` to `tree` wire by wire. A bulk insert reserves space, which changes
 /// the order a search takes its sources in and so how it breaks ties.
-fn add_path(chipdb: &ChipDb, tree: &mut FxHashSet<WireId>, pips: &[PipId], sink: WireId) {
+fn add_path(chipdb: &ChipDb, tree: &mut DeviceSet<WireId>, pips: &[PipId], sink: WireId) {
     for &pip in pips {
         tree.insert(chipdb.pip_dst_wire(pip));
     }

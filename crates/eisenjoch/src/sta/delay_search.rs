@@ -4,11 +4,13 @@
 use std::sync::Mutex;
 
 use rayon::prelude::*;
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashMap;
 use zerocopy::FromZeros;
 
 use super::interconnect::{ClasslessPips, DelayBounds, PipDelays};
-use crate::chipdb::{ChipDb, Direction, EveryArc, NodeId, NodeMap, RoutingGraph, WireId};
+use crate::chipdb::{
+    ChipDb, DeviceSet, Direction, EveryArc, NodeId, NodeMap, RoutingGraph, WireId,
+};
 use crate::common::{BucketQueue, DelayT};
 
 /// Unknown sinks of one source from which a single search over all of them
@@ -187,7 +189,7 @@ impl SearchArena {
     ) -> Vec<Option<DelayBounds>> {
         let search = &mut self.forward;
         let sinks: Vec<NodeId> = sinks.iter().map(|&sink| graph.node(sink)).collect();
-        let mut unsettled: FxHashSet<NodeId> = sinks.iter().copied().collect();
+        let mut unsettled: DeviceSet<NodeId> = sinks.iter().copied().collect();
         search.restart(graph.nodes(), span(delays), graph.node(source));
         while let Some(nearest) = search.nearest() {
             unsettled.remove(&nearest.1);

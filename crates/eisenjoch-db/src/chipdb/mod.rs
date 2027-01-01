@@ -2,11 +2,13 @@
 //! routing graph and the routing templates that Eisenjoch needs.
 
 mod database;
+mod device_map;
 mod graph;
 mod node_map;
 pub mod tile_template;
 
 pub use database::{compiled_constids, ChipDb};
+pub use device_map::{DeviceId, DeviceMap, DeviceSet};
 pub use graph::{ArcClass, ArcFilter, Direction, EveryArc, NodeId, PipArc, RoutingGraph};
 pub use himbaechel_chipdb::chipdb::{
     parse_constids_inc, BelDataPod, BelId, BelPinPod, CellPinRegArcPod, ChipDbError, FormatVersion,

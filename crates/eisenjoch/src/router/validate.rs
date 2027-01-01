@@ -1,6 +1,6 @@
 //! Post-route checks of every routed net against the cell netlist and the context's bindings.
 
-use crate::chipdb::{ChipDb, PipId, WireId};
+use crate::chipdb::{ChipDb, DeviceId, DeviceMap, DeviceSet, PipId, WireId};
 use crate::common::PlaceStrength;
 use crate::context::{Context, Net, PinWireFault};
 use crate::netlist::{CellId, CellPin, NetId};
@@ -21,8 +21,8 @@ pub fn validate_all_routed(ctx: &Context) -> Result<(), RouterError> {
 /// [`RouterError::ValidationFailed`], with a few examples per category.
 pub fn validate_nets(ctx: &Context, nets: &[NetId]) -> Result<(), RouterError> {
     let mut report = Report::default();
-    let mut wire_claims: FxHashMap<WireId, Vec<NetId>> = FxHashMap::default();
-    let mut pip_claims: FxHashMap<PipId, Vec<NetId>> = FxHashMap::default();
+    let mut wire_claims: DeviceMap<WireId, Vec<NetId>> = DeviceMap::default();
+    let mut pip_claims: DeviceMap<PipId, Vec<NetId>> = DeviceMap::default();
     for &net_idx in nets {
         let net = ctx.net(net_idx);
         if !net.is_alive() || net.num_users() == 0 {
@@ -264,7 +264,7 @@ fn climb_to_source(
     source_wire: WireId,
 ) -> Result<(), &'static str> {
     let const_value = chipdb.wire_constant(source_wire);
-    let mut seen: FxHashSet<WireId> = FxHashSet::default();
+    let mut seen: DeviceSet<WireId> = DeviceSet::default();
     let mut wire = sink_wire;
     while wire != source_wire {
         let entry = net.wires().get(&wire);
@@ -314,10 +314,10 @@ fn check_bound_pips(ctx: &Context, nets: &[NetId], report: &mut Report) {
     }
 }
 
-fn report_shared<K: Copy>(
+fn report_shared<K: DeviceId>(
     ctx: &Context,
     issue: Issue,
-    claims: &FxHashMap<K, Vec<NetId>>,
+    claims: &DeviceMap<K, Vec<NetId>>,
     report: &mut Report,
     describe: impl Fn(K) -> String,
 ) {

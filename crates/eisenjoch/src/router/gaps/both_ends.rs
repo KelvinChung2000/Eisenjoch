@@ -186,17 +186,17 @@ mod tests {
     use petgraph::algo::dijkstra;
     use petgraph::graph::DiGraph;
     use rstest::rstest;
-    use rustc_hash::{FxHashMap, FxHashSet};
+    use rustc_hash::FxHashMap;
 
     use super::*;
     use crate::chipdb::fabric::{Fabric, FabricPip, FabricTileType};
-    use crate::chipdb::{ChipDb, FormatVersion, WireId};
+    use crate::chipdb::{ChipDb, DeviceMap, DeviceSet, FormatVersion, WireId};
     use crate::context::DeterministicRng;
 
     struct Priced {
-        starts: FxHashMap<NodeId, PathCost>,
-        blocked: FxHashSet<NodeId>,
-        pips: FxHashMap<PipId, PathCost>,
+        starts: DeviceMap<NodeId, PathCost>,
+        blocked: DeviceSet<NodeId>,
+        pips: DeviceMap<PipId, PathCost>,
     }
 
     impl PathCosts for Priced {

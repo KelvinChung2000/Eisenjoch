@@ -5,10 +5,8 @@
 
 use std::collections::VecDeque;
 
-use rustc_hash::{FxHashMap, FxHashSet};
-
 use super::net::{bind_net_tree, resolve_source_wire, source_wire_const_value, BindError};
-use crate::chipdb::{BelId, Direction, EveryArc, PipArc, PipId, WireId};
+use crate::chipdb::{BelId, DeviceMap, DeviceSet, Direction, EveryArc, PipArc, PipId, WireId};
 use crate::common::PlaceStrength;
 use crate::context::Context;
 use crate::netlist::{CellId, NetId, Property};
@@ -83,8 +81,8 @@ fn shortest_free_chain(
 ) -> Option<(WireId, Vec<PipId>)> {
     let chipdb = ctx.chipdb();
     let graph = chipdb.routing_graph();
-    let mut toward_target: FxHashMap<WireId, PipId> = FxHashMap::default();
-    let mut seen: FxHashSet<WireId> = targets.iter().copied().collect();
+    let mut toward_target: DeviceMap<WireId, PipId> = DeviceMap::default();
+    let mut seen: DeviceSet<WireId> = targets.iter().copied().collect();
     let mut queue: VecDeque<WireId> = targets.iter().copied().collect();
     while let Some(wire) = queue.pop_front() {
         let open = ctx.open_arcs(&EveryArc);

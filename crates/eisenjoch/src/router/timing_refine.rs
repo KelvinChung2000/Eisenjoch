@@ -1,7 +1,7 @@
 //! Post-route timing refinement for a combinational design between port buffers.
 
 use crate::{
-    chipdb::{PipArc, PipId, WireId},
+    chipdb::{DeviceMap, PipArc, PipId, WireId},
     common::DelayT,
     context::{Context, PinWireFault},
     netlist::{CellId, NetId, PortType},
@@ -269,7 +269,7 @@ fn shorten(ctx: &mut Context, net: NetId) -> bool {
         ..AStarOptions::default()
     };
     let mut improved = false;
-    let mut parents = HashMap::new();
+    let mut parents = DeviceMap::default();
     let mut candidate = Vec::new();
     for (sink, before) in sinks.into_iter().zip(old_delays) {
         let Some(pips) = astar_search(ctx, &model, &sources, sink, &options).path else {
@@ -306,7 +306,7 @@ fn shorten(ctx: &mut Context, net: NetId) -> bool {
 /// Records each pip as its destination wire's parent.
 fn forks_existing_tree(
     ctx: &Context,
-    parents: &mut HashMap<WireId, PipId>,
+    parents: &mut DeviceMap<WireId, PipId>,
     pips: &[PipId],
 ) -> bool {
     pips.iter().any(|&p| {

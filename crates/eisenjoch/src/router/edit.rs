@@ -6,11 +6,9 @@
 
 use std::iter;
 
-use rustc_hash::{FxHashMap, FxHashSet};
-
 use super::net::{add_to_tree, is_taken, net_tree};
 use super::search::astar::{arc_cost, astar_search, AStarOptions, PathCost, PathCostModel};
-use crate::chipdb::{PipArc, PipId, WireId};
+use crate::chipdb::{DeviceMap, DeviceSet, PipArc, PipId, WireId};
 use crate::common::{DelayT, PlaceStrength};
 use crate::context::{Context, PinWireFault};
 use crate::netlist::{CellPin, NetId};
@@ -184,7 +182,7 @@ fn arc_cut(
             .expect("a net's tree holds every wire its PIPs are driven from")
             .pip
     };
-    let mut children: FxHashMap<WireId, Vec<WireId>> = FxHashMap::default();
+    let mut children: DeviceMap<WireId, Vec<WireId>> = DeviceMap::default();
     for (&wire, entry) in tree {
         if let Some(pip) = entry.pip {
             children
@@ -193,7 +191,7 @@ fn arc_cut(
                 .push(wire);
         }
     }
-    let mut removed: FxHashSet<WireId> = FxHashSet::default();
+    let mut removed: DeviceSet<WireId> = DeviceSet::default();
     let mut entries = Vec::new();
     let mut below = vec![arc.sink_wire];
     while let Some(wire) = below.pop() {
@@ -213,7 +211,7 @@ fn arc_cut(
         .filter(|(_, wire)| removed.contains(wire))
         .map(|&(user, _)| user)
         .collect();
-    let kept_sink_wires: FxHashSet<WireId> = other_sinks
+    let kept_sink_wires: DeviceSet<WireId> = other_sinks
         .iter()
         .map(|&(_, wire)| wire)
         .filter(|wire| !removed.contains(wire))
@@ -313,7 +311,7 @@ fn check_chain(
     if let Some(error) = taken(arc.source_wire) {
         return Err(error);
     }
-    let mut reached = FxHashSet::default();
+    let mut reached = DeviceSet::default();
     let mut at = start;
     for &pip in pips {
         let src = chipdb.pip_src_wire(pip);
@@ -351,7 +349,7 @@ fn check_chain(
 
 struct FreeWireCost<'a> {
     net: NetId,
-    blocked: &'a FxHashSet<WireId>,
+    blocked: &'a DeviceSet<WireId>,
 }
 
 impl PathCostModel for FreeWireCost<'_> {
@@ -426,7 +424,7 @@ fn search_arc(
             })?;
         blocked.extend(leg.iter().map(|&pip| ctx.chipdb().pip_dst_wire(pip)));
         pips.extend(leg);
-        starts = FxHashSet::from_iter([target]);
+        starts = DeviceSet::from_iter([target]);
     }
     Ok(pips)
 }

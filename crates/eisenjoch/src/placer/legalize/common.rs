@@ -1,6 +1,6 @@
 //! Legalization helpers shared by every legalizer: cluster placement and shared-mux checks.
 
-use crate::chipdb::{BelId, Loc, WireId};
+use crate::chipdb::{BelId, DeviceMap, Loc, WireId};
 use crate::common::{IdString, PlaceStrength};
 use crate::context::Context;
 use crate::netlist::{CellId, NetId, PortType};
@@ -285,14 +285,14 @@ pub(super) fn bound_cells(ctx: &Context) -> impl Iterator<Item = (CellId, BelId)
 /// share a node, such as the output of a shared mux, only if it carries one net. Otherwise the router
 /// would later reject the pre-reservation.
 pub(crate) struct PinOwnership {
-    owners: FxHashMap<WireId, NetId>,
+    owners: DeviceMap<WireId, NetId>,
 }
 
 impl PinOwnership {
     /// Claims of every cell already bound, such as packer-fixed clock buffers and IOs.
     pub(crate) fn of_bound_cells(ctx: &Context) -> Self {
         let mut ownership = Self {
-            owners: FxHashMap::default(),
+            owners: DeviceMap::default(),
         };
         for (cell, bel) in bound_cells(ctx) {
             ownership.record(ctx, cell, bel);
@@ -383,7 +383,7 @@ impl ClusterShape {
 /// Fails on the first pair of placed cells whose BEL pin wires claim the same
 /// routing node for different nets.
 pub(super) fn verify_shared_mux_legality(ctx: &Context) -> Result<(), PlacerError> {
-    let mut seen: FxHashMap<WireId, (CellId, NetId)> = FxHashMap::default();
+    let mut seen: DeviceMap<WireId, (CellId, NetId)> = DeviceMap::default();
     for (cell, bel) in bound_cells(ctx) {
         for (node, net) in PinClaims::of(ctx, cell).nodes(ctx, bel) {
             let &mut (owner, owned_net) = seen.entry(node).or_insert((cell, net));

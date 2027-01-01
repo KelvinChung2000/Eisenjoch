@@ -1,11 +1,11 @@
 use std::fmt;
 use std::hash::Hash;
 
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashMap;
 use thiserror::Error;
 
 use super::{Command, Located, NamePattern, PlugArc, PlugPort};
-use crate::chipdb::{BelId, Loc, PackageError, PipId, WireId};
+use crate::chipdb::{BelId, DeviceSet, Loc, PackageError, PipId, WireId};
 use crate::common::{DelayPair, DelayT, IdString};
 use crate::context::Context;
 use crate::flow::clock_period_ps;
@@ -390,7 +390,7 @@ fn matching_bels(ctx: &Context, pattern: &NamePattern) -> Vec<BelId> {
 /// Each node with a tile wire named `<tile>/<wire>` that `pattern` matches, as its canonical wire.
 fn matching_nodes(ctx: &Context, pattern: &NamePattern) -> Vec<WireId> {
     let chipdb = ctx.chipdb();
-    let nodes: FxHashSet<WireId> = chipdb
+    let nodes: DeviceSet<WireId> = chipdb
         .tile_wires()
         .filter(|&wire| pattern.matches(&wire_name(ctx, wire)))
         .map(|wire| chipdb.canonical_wire(wire))

@@ -6,7 +6,7 @@
 mod common;
 
 use eisenjoch::chipdb::testutil::RawRecords;
-use eisenjoch::chipdb::{BelId, PipArc, PipId, WireId};
+use eisenjoch::chipdb::{BelId, DeviceSet, PipArc, PipId, WireId};
 use eisenjoch::common::{DelayT, PlaceStrength};
 use eisenjoch::context::{BelPin, Context};
 use eisenjoch::metrics::BoundingBox;
@@ -20,7 +20,6 @@ use eisenjoch::router::search::astar::{
     VisitBudget,
 };
 use rstest::rstest;
-use rustc_hash::FxHashSet;
 
 const IOB33_OUSED: [&str; 2] = ["X0Y3/IOB_X0Y0.O", "X0Y3/IOB_X0Y0.OUSED_OUT"];
 const RAMB18_REGCLK: [&str; 2] = [
@@ -56,7 +55,7 @@ enum Kernel {
 fn search(ctx: &Context, kernel: Kernel, src: WireId, dst: WireId) -> Option<Vec<PipId>> {
     match kernel {
         Kernel::Downhill => {
-            let sources = FxHashSet::from_iter([src]);
+            let sources = DeviceSet::from_iter([src]);
             astar_search(ctx, &PipDelay, &sources, dst, &AStarOptions::default()).path
         }
         Kernel::Uphill => {
@@ -72,7 +71,7 @@ fn search(ctx: &Context, kernel: Kernel, src: WireId, dst: WireId) -> Option<Vec
                 y1: ctx.chipdb().height() - 1,
             };
             let mut cost_to_go = CostToGo::new(ctx, dst, device, floor_penalty(&state.cfg));
-            let sources = FxHashSet::from_iter([src]);
+            let sources = DeviceSet::from_iter([src]);
             let net = NetId::from_raw(0);
             astar_route_nroute(
                 ctx,

@@ -1,13 +1,12 @@
 //! One net's route: the plan a router computes, binding and ripping it up in the
 //! context, and the source, sink and constant-network wires a router starts from.
 
-use crate::chipdb::{ChipDb, PipId, WireId};
+use crate::chipdb::{ChipDb, DeviceMap, DeviceSet, PipId, WireId};
 use crate::common::PlaceStrength;
 use crate::context::{Context, PinWireFault};
 use crate::metrics::BoundingBox;
 use crate::netlist::{NetId, PipMap};
 use crate::router::RouterError;
-use rustc_hash::{FxHashMap, FxHashSet};
 
 /// A net's computed route, before binding.
 pub struct RoutePlan {
@@ -114,7 +113,7 @@ pub(crate) fn constant_roots(ctx: &Context, plan: &RoutePlan) -> Vec<WireId> {
     if const_val == 0 {
         return Vec::new();
     }
-    let roots: FxHashSet<WireId> = plan
+    let roots: DeviceSet<WireId> = plan
         .sink_routes
         .iter()
         .filter_map(|route| route.pips.first())
@@ -149,7 +148,7 @@ where
     if let Some(foreign) = wires.find(|&wire| is_taken(ctx, wire, net)) {
         return Err(BindError::Foreign(foreign));
     }
-    let mut drivers: FxHashMap<WireId, PipId> = ctx
+    let mut drivers: DeviceMap<WireId, PipId> = ctx
         .net(net)
         .wires()
         .iter()
@@ -262,7 +261,7 @@ pub(crate) fn is_taken(ctx: &Context, wire: WireId, net: NetId) -> bool {
 }
 
 /// The wires a search may grow `net` from: those it holds and `source_wire`.
-pub(crate) fn net_tree(ctx: &Context, net: NetId, source_wire: WireId) -> FxHashSet<WireId> {
+pub(crate) fn net_tree(ctx: &Context, net: NetId, source_wire: WireId) -> DeviceSet<WireId> {
     ctx.net(net)
         .wire_ids()
         .chain(std::iter::once(source_wire))
@@ -299,7 +298,7 @@ pub(crate) fn net_fully_routed(ctx: &Context, net: NetId) -> bool {
 /// A net's routing tree, enough to restore it after a failed rip-up and retry.
 pub(crate) struct NetSnapshot {
     pub(crate) net: NetId,
-    pub(crate) wires: FxHashMap<WireId, PipMap>,
+    pub(crate) wires: DeviceMap<WireId, PipMap>,
 }
 
 pub(crate) fn snapshot_net(ctx: &Context, net: NetId) -> NetSnapshot {

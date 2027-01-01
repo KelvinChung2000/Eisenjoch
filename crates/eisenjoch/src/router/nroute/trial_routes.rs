@@ -13,7 +13,7 @@ use super::plans::{Negotiated, Negotiation, NetPlan};
 use super::route_tree::legal_routes;
 use super::timing::{sink_pins, SinkPin, TimingDriven};
 use super::{net_sources, InitialPlan};
-use crate::chipdb::{BelId, WireId};
+use crate::chipdb::{BelId, DeviceMap, WireId};
 use crate::context::Context;
 use crate::live::LiveProgress;
 use crate::netlist::{CellId, CellPin, NetId};
@@ -362,7 +362,7 @@ impl TrialRoutes<'_> {
     }
 
     /// Returns to the routes `displaced` holds and to the congestion history before the trial.
-    fn restore(&mut self, history: FxHashMap<WireId, f64>) -> Result<(), RouterError> {
+    fn restore(&mut self, history: DeviceMap<WireId, f64>) -> Result<(), RouterError> {
         let nets = self.negotiation.restore(&mut self.displaced);
         self.negotiation.state.wire_history = history;
         self.refresh(&nets)

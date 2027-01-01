@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use rustc_hash::{FxHashMap, FxHashSet, FxHasher};
 
-use crate::chipdb::{Direction, PipArc, PipId, WireId};
+use crate::chipdb::{DeviceMap, DeviceSet, Direction, PipArc, PipId, WireId};
 use crate::common::DelayT;
 use crate::context::Context;
 use crate::netlist::NetId;
@@ -191,7 +191,7 @@ struct WireState {
 
 struct Snapshot {
     present_cost: f64,
-    wires: FxHashMap<WireId, WireState>,
+    wires: DeviceMap<WireId, WireState>,
 }
 
 #[derive(Default)]
@@ -199,7 +199,7 @@ struct Session {
     profile: Profile,
     iteration_start: Option<(u32, Instant)>,
     previous: Option<Snapshot>,
-    reached: FxHashSet<WireId>,
+    reached: DeviceSet<WireId>,
 }
 
 static STATS: AtomicBool = AtomicBool::new(false);
@@ -281,7 +281,7 @@ pub(super) fn end_pass_footprint(
     let mut overlaps = Vec::new();
     for net in nets {
         let tables = &costs_to_go[&net];
-        let mut settled_union = FxHashSet::default();
+        let mut settled_union = DeviceSet::default();
         let mut overlap = NetOverlap {
             iteration,
             net,
@@ -354,9 +354,9 @@ fn diff(
     iteration: u32,
     before: &Snapshot,
     after: &Snapshot,
-    reached: &FxHashSet<WireId>,
+    reached: &DeviceSet<WireId>,
 ) -> CostDiff {
-    let tracked: FxHashSet<WireId> = before
+    let tracked: DeviceSet<WireId> = before
         .wires
         .keys()
         .chain(after.wires.keys())
@@ -436,7 +436,7 @@ fn mix(raw: u64) -> u64 {
     z ^ (z >> 31)
 }
 
-fn set_digest(wires: &FxHashSet<WireId>) -> u64 {
+fn set_digest(wires: &DeviceSet<WireId>) -> u64 {
     wires.iter().fold(wires.len() as u64, |acc, wire| {
         acc.wrapping_add(mix(wire.raw()))
     })
@@ -448,7 +448,7 @@ fn path_digest(path: &[PipId]) -> u64 {
     hasher.finish()
 }
 
-fn min_manhattan(ctx: &Context, sources: &FxHashSet<WireId>, sink: WireId) -> Option<u32> {
+fn min_manhattan(ctx: &Context, sources: &DeviceSet<WireId>, sink: WireId) -> Option<u32> {
     let chipdb = ctx.chipdb();
     let (dx, dy) = chipdb.tile_xy(sink.tile());
     sources
@@ -489,7 +489,7 @@ impl<H: Fn(WireId) -> PathCost> PathCostModel for Guided<'_, H> {
 struct Finished<'a> {
     ctx: &'a Context,
     costs: &'a NRouteCostModel<'a>,
-    sources: &'a FxHashSet<WireId>,
+    sources: &'a DeviceSet<WireId>,
     sink: WireId,
 }
 
@@ -514,7 +514,7 @@ pub(super) fn record_forward_search(
     ctx: &Context,
     costs: &NRouteCostModel,
     cost_to_go: &CostToGo,
-    sources: &FxHashSet<WireId>,
+    sources: &DeviceSet<WireId>,
     result: &ForwardResult,
     elapsed: Duration,
 ) {
@@ -657,11 +657,11 @@ fn backward_distances<M: PathCostModel>(
     ctx: &Context,
     model: &M,
     sink: WireId,
-) -> FxHashMap<WireId, PathCost> {
+) -> DeviceMap<WireId, PathCost> {
     let graph = ctx.chipdb().routing_graph();
     let (region, _) = build_search_region(ctx.chipdb(), model.bboxes());
     let open = ctx.open_arcs(&region);
-    let mut dist: FxHashMap<WireId, PathCost> = FxHashMap::default();
+    let mut dist: DeviceMap<WireId, PathCost> = DeviceMap::default();
     let mut heap = BinaryHeap::new();
     dist.insert(sink, 0);
     heap.push(Reverse((0, sink.raw())));

@@ -4,13 +4,13 @@ use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 use std::hash::Hash;
 
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashMap;
 
 use super::both_ends::{cheapest_path, PathCosts};
 use super::configuration::{ConfigBit, PipConfiguration};
 use super::ledger::{Demand, Demands, Driver, Ledger};
 use super::{Gap, GapFailure, GapStarts, Obstacle, MAX_PATHS};
-use crate::chipdb::{NodeId, PipId, RoutingGraph, WireId};
+use crate::chipdb::{DeviceMap, DeviceSet, NodeId, PipId, RoutingGraph, WireId};
 use crate::common::DelayT;
 use crate::context::Context;
 use crate::netlist::NetId;
@@ -30,9 +30,9 @@ pub(super) struct Task {
 /// Where the gaps of one net that name the same starts leave from.
 struct Origin {
     net: NetId,
-    starts: FxHashSet<WireId>,
+    starts: DeviceSet<WireId>,
     /// The starts and the wires that they hang from. A path into one of them closes a loop.
-    upstream: FxHashSet<WireId>,
+    upstream: DeviceSet<WireId>,
 }
 
 /// The gaps, and everything that no path can change.
@@ -42,9 +42,9 @@ pub(super) struct Fixed<'a> {
     pub(super) tasks: Vec<Task>,
     origins: Vec<Origin>,
     /// The net of each gap end, and of each start of a gap that has no other.
-    ends: FxHashMap<WireId, NetId>,
+    ends: DeviceMap<WireId, NetId>,
     /// The bound pip into each node of a net with a gap.
-    held: FxHashMap<NetId, FxHashMap<WireId, PipId>>,
+    held: FxHashMap<NetId, DeviceMap<WireId, PipId>>,
     /// The gaps of each net.
     pub(super) of_net: FxHashMap<NetId, Vec<usize>>,
 }
@@ -56,7 +56,7 @@ impl<'a> Fixed<'a> {
         configuration: &'a PipConfiguration<'a>,
     ) -> Self {
         let chipdb = ctx.chipdb();
-        let mut held: FxHashMap<NetId, FxHashMap<WireId, PipId>> = FxHashMap::default();
+        let mut held: FxHashMap<NetId, DeviceMap<WireId, PipId>> = FxHashMap::default();
         for gap in gaps {
             held.entry(gap.net).or_insert_with(|| {
                 let bound = ctx.net(gap.net).wires().values();
@@ -78,7 +78,7 @@ impl<'a> Fixed<'a> {
                     origins.push(Origin {
                         net,
                         starts: starts.collect(),
-                        upstream: FxHashSet::default(),
+                        upstream: DeviceSet::default(),
                     });
                     origins.len() - 1
                 });
@@ -90,7 +90,7 @@ impl<'a> Fixed<'a> {
         for (index, task) in tasks.iter().enumerate() {
             of_net.entry(task.net).or_default().push(index);
         }
-        let mut ends = FxHashMap::default();
+        let mut ends = DeviceMap::default();
         for task in &tasks {
             let starts = &origins[task.origin].starts;
             let only_start = starts.iter().filter(|_| starts.len() == 1);
@@ -289,8 +289,8 @@ fn upstream_wires(
     ctx: &Context,
     tasks: &[Task],
     origins: &[Origin],
-    held: &FxHashMap<NetId, FxHashMap<WireId, PipId>>,
-) -> Vec<FxHashSet<WireId>> {
+    held: &FxHashMap<NetId, DeviceMap<WireId, PipId>>,
+) -> Vec<DeviceSet<WireId>> {
     let source = |net: NetId, wire: WireId| {
         let pip = held[&net].get(&wire)?;
         Some(ctx.chipdb().pip_src_wire(*pip))
@@ -298,7 +298,7 @@ fn upstream_wires(
     let mut entered_by: FxHashMap<(NetId, WireId), Vec<usize>> = FxHashMap::default();
     for task in tasks {
         let mut wire = task.end;
-        let mut seen = FxHashSet::default();
+        let mut seen = DeviceSet::default();
         while !origins[task.origin].starts.contains(&wire) && seen.insert(wire) {
             let Some(above) = source(task.net, wire) else {
                 let entered = entered_by.entry((task.net, wire)).or_default();
@@ -352,7 +352,7 @@ impl Search<'_> {
         &self.fixed.tasks[self.gap]
     }
 
-    fn starts(&self) -> &FxHashSet<WireId> {
+    fn starts(&self) -> &DeviceSet<WireId> {
         &self.fixed.origins[self.task().origin].starts
     }
 

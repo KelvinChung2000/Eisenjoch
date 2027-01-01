@@ -1,6 +1,6 @@
 use std::fmt;
 
-use crate::chipdb::{BelId, WireId};
+use crate::chipdb::{BelId, DeviceMap, WireId};
 use crate::common::IdString;
 use crate::context::Context;
 use crate::netlist::{CellId, CellInfo, NetId, NetInfo, PipMap};
@@ -62,7 +62,7 @@ impl<'a> Net<'a> {
     }
 
     #[inline]
-    pub fn wires(&self) -> &'a FxHashMap<WireId, PipMap> {
+    pub fn wires(&self) -> &'a DeviceMap<WireId, PipMap> {
         &self.info().wires
     }
 

@@ -1,9 +1,7 @@
 //! One A* request over the shared kernel: grow a net toward one sink wire under a
 //! per-wire penalty, pruned to a bounding box and guided by the driver-class lookahead.
 
-use rustc_hash::{FxHashMap, FxHashSet};
-
-use crate::chipdb::{PipArc, PipId, WireId};
+use crate::chipdb::{DeviceMap, DeviceSet, PipArc, PipId, WireId};
 use crate::common::DelayT;
 use crate::context::Context;
 use crate::metrics::BoundingBox;
@@ -102,9 +100,9 @@ impl PathCostModel for MazeCostModel<'_> {
 #[derive(Clone, Copy)]
 pub struct MazeQuery<'a> {
     pub net: NetId,
-    pub src_wires: &'a FxHashSet<WireId>,
+    pub src_wires: &'a DeviceSet<WireId>,
     pub dst_wire: WireId,
-    pub wire_penalty: &'a FxHashMap<WireId, DelayT>,
+    pub wire_penalty: &'a DeviceMap<WireId, DelayT>,
     pub bbox: Option<&'a BoundingBox>,
     pub lookahead: Option<&'a Lookahead>,
     pub visit_limit: Option<usize>,

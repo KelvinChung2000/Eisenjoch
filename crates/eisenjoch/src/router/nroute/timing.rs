@@ -8,7 +8,7 @@ use super::config::TimingDrivenCfg;
 use super::costs::{DelayWeight, SinkWeights};
 use super::plans::NetPlan;
 use super::route_tree::{plan_delay, tree_parents};
-use crate::chipdb::WireId;
+use crate::chipdb::{DeviceMap, WireId};
 use crate::context::Context;
 use crate::netlist::NetId;
 use crate::router::RouterError;
@@ -98,7 +98,7 @@ impl TimingDriven {
     }
 
     pub(super) fn weights(&self, net: NetId, norm: CritNorm) -> Result<SinkWeights, RouterError> {
-        let mut weights = FxHashMap::default();
+        let mut weights = DeviceMap::default();
         for pin in &self.pins[&net] {
             let criticality = self.session.normalised_criticality(pin.sink, norm)?;
             let weight = match criticality {

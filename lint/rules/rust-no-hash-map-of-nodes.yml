@@ -1,0 +1,28 @@
+id: rust-no-hash-map-of-nodes
+language: Rust
+severity: error
+message: A hash map or set has a wire, pip or node as its key.
+note: |
+  Use `DeviceMap` or `DeviceSet`, whose storage is in one place. A search that labels many nodes
+  uses `NodeMap`.
+files:
+  - 'crates/eisenjoch/src/**/*.rs'
+  - 'crates/eisenjoch-db/src/**/*.rs'
+  - 'crates/eisenjoch-synth/src/**/*.rs'
+rule:
+  any:
+    - kind: generic_type
+    - kind: generic_type_with_turbofish
+  matches: has-device-key
+utils:
+  has-device-key:
+    any:
+      - regex: '^(\w+::)*(Fx)?Hash(Map|Set)(::)?<\s*(\w+::)*(WireId|PipId)\b'
+      - all:
+          - regex: '^(\w+::)*(Fx)?Hash(Map|Set)(::)?<\s*(\w+::)*NodeId\b'
+          - inside:
+              kind: source_file
+              stopBy: end
+              has:
+                kind: use_declaration
+                regex: '(?s)\bchipdb::.*\bNodeId\b'

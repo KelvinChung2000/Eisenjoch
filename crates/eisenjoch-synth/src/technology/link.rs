@@ -1,7 +1,6 @@
-use std::collections::{HashMap, HashSet};
 use std::mem;
 
-use eisenjoch_db::chipdb::{BelId, ChipDb, Direction, EveryArc, WireId};
+use eisenjoch_db::chipdb::{BelId, ChipDb, DeviceMap, DeviceSet, Direction, EveryArc, WireId};
 
 use super::TechnologyError;
 
@@ -73,12 +72,12 @@ fn wire(database: &ChipDb, bel: BelId, pin: &str) -> Option<WireId> {
 /// the signal, because dedicated wires bring few sources to an input.
 fn sender_of(
     database: &ChipDb,
-    senders: &HashMap<WireId, usize>,
+    senders: &DeviceMap<WireId, usize>,
     bel: usize,
     input: WireId,
 ) -> Option<usize> {
     let graph = database.routing_graph();
-    let mut known = HashSet::from([input]);
+    let mut known = DeviceSet::from_iter([input]);
     let mut front = vec![input];
     for _ in 0..=MOST_PIPS {
         let mut found = front.iter().filter_map(|wire| senders.get(wire));

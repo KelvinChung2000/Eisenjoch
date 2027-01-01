@@ -7,9 +7,7 @@ use std::cell::RefCell;
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 
-use rustc_hash::FxHashSet;
-
-use crate::chipdb::{ArcFilter, ChipDb, Direction, NodeId, PipArc, PipId, WireId};
+use crate::chipdb::{ArcFilter, ChipDb, DeviceSet, Direction, NodeId, PipArc, PipId, WireId};
 use crate::common::DelayT;
 use crate::context::Context;
 use crate::metrics::BoundingBox;
@@ -284,7 +282,7 @@ enum StopRule {
 pub fn astar_search<M: PathCostModel>(
     ctx: &Context,
     model: &M,
-    src_wires: &FxHashSet<WireId>,
+    src_wires: &DeviceSet<WireId>,
     dst_wire: WireId,
     opts: &AStarOptions,
 ) -> AStarResult {
@@ -327,7 +325,7 @@ pub fn astar_search<M: PathCostModel>(
 pub fn astar_flood<M: PathCostModel, R>(
     ctx: &Context,
     model: &M,
-    src_wires: &FxHashSet<WireId>,
+    src_wires: &DeviceSet<WireId>,
     toward: WireId,
     visit_limit: VisitBudget,
     harvest: impl FnOnce(&Visits<()>) -> R,
@@ -345,7 +343,7 @@ pub fn astar_flood<M: PathCostModel, R>(
 }
 
 struct SearchRequest<'a> {
-    src_wires: &'a FxHashSet<WireId>,
+    src_wires: &'a DeviceSet<WireId>,
     dst_wire: WireId,
     visit_limit: VisitBudget,
     stop: StopRule,

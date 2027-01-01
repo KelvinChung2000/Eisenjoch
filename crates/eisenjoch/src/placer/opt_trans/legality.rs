@@ -9,7 +9,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use super::network::Tile;
 use super::positions::Positions;
 use super::report::mean;
-use crate::chipdb::{BelId, WireId};
+use crate::chipdb::{BelId, DeviceSet, WireId};
 use crate::common::IdString;
 use crate::context::Context;
 use crate::netlist::{CellId, PortType};
@@ -156,7 +156,7 @@ impl MuxSlotTracker {
             .iter()
             .map(|&cell_id| ctx.resolve_bucket(ctx.design.cell(cell_id).cell_type))
             .collect();
-        let mut output_roots: FxHashMap<Tile, FxHashSet<WireId>> = FxHashMap::default();
+        let mut output_roots: FxHashMap<Tile, DeviceSet<WireId>> = FxHashMap::default();
         for &bucket in &active_buckets {
             for bel in ctx.bels_for_bucket(bucket) {
                 let loc = bel.loc();

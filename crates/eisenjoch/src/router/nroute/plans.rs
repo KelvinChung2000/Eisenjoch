@@ -9,7 +9,7 @@ use super::costs::{
 };
 use super::route_tree::plan_wires;
 use super::NRouteState;
-use crate::chipdb::{PipId, WireId};
+use crate::chipdb::{DeviceMap, PipId, WireId};
 use crate::common::DelayT;
 use crate::context::Context;
 use crate::live::{LiveProgress, LiveRouting, PlannedNet};
@@ -248,7 +248,7 @@ impl Negotiation {
                         .iter()
                         .map(|&pip| (chipdb.pip_dst_wire(pip), Some(pip)))
                 });
-                let wires: FxHashMap<WireId, Option<PipId>> =
+                let wires: DeviceMap<WireId, Option<PipId>> =
                     std::iter::once((planned.plan.source_wire, None))
                         .chain(planned.constant_roots.iter().map(|&root| (root, None)))
                         .chain(pips)
@@ -301,7 +301,7 @@ impl Negotiation {
             let wires = self.plans[net].wires.iter().copied();
             wires.filter(|wire| usage[wire] > 1)
         };
-        let mut protected_users: FxHashMap<WireId, u32> = FxHashMap::default();
+        let mut protected_users: DeviceMap<WireId, u32> = DeviceMap::default();
         for wire in overused
             .iter()
             .filter(|net| protected.contains(net))

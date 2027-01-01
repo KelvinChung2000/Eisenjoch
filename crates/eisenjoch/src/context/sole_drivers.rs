@@ -6,7 +6,7 @@
 use rustc_hash::FxHashMap;
 
 use super::{BelPin, Context};
-use crate::chipdb::{BelId, Direction, EveryArc, WireId};
+use crate::chipdb::{BelId, DeviceMap, Direction, EveryArc, WireId};
 use crate::common::IdString;
 use crate::netlist::{CellId, NetId};
 
@@ -19,7 +19,7 @@ pub struct SoleDriverRules {
 impl SoleDriverRules {
     pub fn new(ctx: &Context) -> Self {
         let chipdb = ctx.chipdb();
-        let mut by_driver: FxHashMap<WireId, Vec<BelPin>> = FxHashMap::default();
+        let mut by_driver: DeviceMap<WireId, Vec<BelPin>> = DeviceMap::default();
         for bel in chipdb.bels() {
             for pin in chipdb.bel_pins(bel) {
                 let name = chipdb

@@ -1,7 +1,7 @@
 mod common;
 
 use eisenjoch::chipdb::testutil::Neighbours;
-use eisenjoch::chipdb::{BelId, PipId, WireId};
+use eisenjoch::chipdb::{BelId, DeviceMap, DeviceSet, PipId, WireId};
 use eisenjoch::common::{DelayT, PlaceStrength};
 use eisenjoch::netlist::{NetId, PortType};
 use eisenjoch::packer::passes::pack_constants;
@@ -13,9 +13,8 @@ use eisenjoch::router::search::lookahead::Lookahead;
 use eisenjoch::router::search::query::{astar_route, MazeQuery};
 use eisenjoch::router::{Congested, RouterError};
 use rstest::rstest;
-use rustc_hash::{FxHashMap, FxHashSet};
 
-fn wire_set(wires: &[WireId]) -> FxHashSet<WireId> {
+fn wire_set(wires: &[WireId]) -> DeviceSet<WireId> {
     wires.iter().copied().collect()
 }
 
@@ -45,7 +44,7 @@ fn astar_route_follows_the_pips(
             net: NetId::NONE,
             src_wires: &wire_set(sources),
             dst_wire,
-            wire_penalty: &FxHashMap::from_iter([(SINK, sink_penalty)]),
+            wire_penalty: &DeviceMap::from_iter([(SINK, sink_penalty)]),
             bbox: None,
             lookahead: None,
             visit_limit: None,
@@ -332,7 +331,7 @@ fn a_constant_net_searches_from_a_tied_wire_outside_its_driver_tile(
             net,
             src_wires: &wire_set(&[wire(tied)]),
             dst_wire: wire("X1Y1/L0_I2"),
-            wire_penalty: &FxHashMap::default(),
+            wire_penalty: &DeviceMap::default(),
             bbox: None,
             lookahead: Some(&Lookahead::build(&ctx)),
             visit_limit: None,

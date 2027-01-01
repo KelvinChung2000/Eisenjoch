@@ -8,9 +8,7 @@ use std::cell::RefCell;
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 
-use rustc_hash::FxHashSet;
-
-use crate::chipdb::{Direction, NodeId, PipArc, PipId, WireId};
+use crate::chipdb::{DeviceSet, Direction, NodeId, PipArc, PipId, WireId};
 use crate::common::DelayT;
 use crate::context::Context;
 
@@ -229,7 +227,7 @@ impl<M: PathCostModel> Search<'_, M> {
 
     fn start_from(
         &mut self,
-        sources: &FxHashSet<WireId>,
+        sources: &DeviceSet<WireId>,
         settled: Option<Vec<(NodeId, DelayT)>>,
         reverse: &ReverseSearch,
     ) {
@@ -328,7 +326,7 @@ fn source_estimate(
 pub fn two_heap_search<M: PathCostModel>(
     ctx: &Context,
     model: &M,
-    sources: &FxHashSet<WireId>,
+    sources: &DeviceSet<WireId>,
     cost_to_go: &mut CostToGo,
     field: Option<&mut ForwardField>,
 ) -> ForwardResult {
@@ -369,7 +367,7 @@ pub fn two_heap_search<M: PathCostModel>(
 fn search<M: PathCostModel>(
     ctx: &Context,
     model: &M,
-    sources: &FxHashSet<WireId>,
+    sources: &DeviceSet<WireId>,
     cost_to_go: &mut CostToGo,
     field: Option<&mut ForwardField>,
     visits: &mut Visits<Queue>,

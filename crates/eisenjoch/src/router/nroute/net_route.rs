@@ -3,8 +3,6 @@
 #[cfg(feature = "router-profile")]
 use std::time::Instant;
 
-use rustc_hash::{FxHashMap, FxHashSet};
-
 use super::cost_to_go::CostToGo;
 use super::costs::{
     floor_penalty, DelayWeight, NRouteCostModel, RivalCosts, SinkOrder, SinkWeights, TreeGrowth,
@@ -15,7 +13,7 @@ use super::profile;
 use super::route_tree::delays_from_source;
 use super::two_heap::two_heap_search;
 use super::NRouteState;
-use crate::chipdb::{PipId, WireId};
+use crate::chipdb::{DeviceMap, DeviceSet, PipId, WireId};
 use crate::context::Context;
 use crate::metrics::{compute_bbox, BoundingBox};
 use crate::netlist::NetId;
@@ -32,7 +30,7 @@ use crate::router::RouterError;
 /// visit cap, so `None` means no path inside the box.
 pub fn astar_route_nroute(
     ctx: &Context,
-    sources: &FxHashSet<WireId>,
+    sources: &DeviceSet<WireId>,
     net: NetId,
     state: &NRouteState,
     cost_to_go: &mut CostToGo,
@@ -51,7 +49,7 @@ pub fn astar_route_nroute(
 
 pub(super) fn route_from_tree(
     ctx: &Context,
-    tree: &FxHashSet<WireId>,
+    tree: &DeviceSet<WireId>,
     costs: &NRouteCostModel,
     cost_to_go: &mut CostToGo,
     mut field: Option<&mut ForwardField>,
@@ -71,7 +69,7 @@ pub(super) fn route_from_tree(
 
 pub(super) fn route_from_constant(
     ctx: &Context,
-    tree: &FxHashSet<WireId>,
+    tree: &DeviceSet<WireId>,
     costs: &NRouteCostModel,
     sink_wire: WireId,
     const_val: i32,
@@ -98,9 +96,9 @@ pub(super) struct SinkTable {
 /// What a net keeps between its reroutes.
 #[derive(Default)]
 pub(super) struct NetTables {
-    pub(super) sinks: FxHashMap<WireId, SinkTable>,
+    pub(super) sinks: DeviceMap<WireId, SinkTable>,
     /// The sinks of a constant net that search the whole device.
-    pub(super) device_constants: FxHashSet<WireId>,
+    pub(super) device_constants: DeviceSet<WireId>,
     /// Nodes the forward field settled last time, which the next one may too.
     pub(super) field_settles: usize,
 }
@@ -133,7 +131,7 @@ pub(super) fn table_box(ctx: &Context, net: NetId, margin: i32) -> BoundingBox {
 /// `field` is no lower bound.
 pub(super) fn route_signal_sink(
     ctx: &Context,
-    tree: &FxHashSet<WireId>,
+    tree: &DeviceSet<WireId>,
     costs: &NRouteCostModel,
     field: &mut ForwardField,
     table: &mut SinkTable,
@@ -164,10 +162,10 @@ pub(super) fn route_signal_sink(
 /// As [`route_signal_sink`], for a sink of a net that takes the constant `const_val`.
 pub(super) fn route_constant_sink(
     ctx: &Context,
-    tree: &FxHashSet<WireId>,
+    tree: &DeviceSet<WireId>,
     costs: &NRouteCostModel,
     (sink_wire, const_val): (WireId, i32),
-    device_constants: &mut FxHashSet<WireId>,
+    device_constants: &mut DeviceSet<WireId>,
 ) -> Option<Vec<PipId>> {
     if !device_constants.contains(&sink_wire) {
         let in_box = route_from_constant(ctx, tree, costs, sink_wire, const_val);
@@ -208,7 +206,7 @@ pub(super) fn compute_route_nroute(
             .iter()
             .flat_map(|route| path_wires(chipdb, &route.pips)),
     );
-    let kept_sinks: FxHashSet<WireId> = sink_routes.iter().map(|route| route.sink_wire).collect();
+    let kept_sinks: DeviceSet<WireId> = sink_routes.iter().map(|route| route.sink_wire).collect();
     let mut sinks = collect_sink_wires(ctx, net)?;
     sinks.retain(|sink_wire| !kept_sinks.contains(sink_wire));
     let mut growth = match order {

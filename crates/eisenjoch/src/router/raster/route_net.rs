@@ -2,8 +2,6 @@
 
 use std::time::Instant;
 
-use rustc_hash::FxHashSet;
-
 use super::census::{note_failed_sink, note_net, FailedSink};
 use super::corridor::{raster_corridor, CongestionMap};
 use super::segment::{local_route, route_sink, segment_route, RasterCostModel};
@@ -11,7 +9,7 @@ use super::{
     add_path, net_deadline, sink_wires, sort_by_distance, tile_distance, wire_distance,
     RasterRouterCfg,
 };
-use crate::chipdb::WireId;
+use crate::chipdb::{DeviceSet, WireId};
 use crate::context::Context;
 use crate::metrics::compute_bbox;
 use crate::netlist::NetId;
@@ -161,7 +159,7 @@ fn report_failed_sink(
     net: NetId,
     source_wire: WireId,
     sink_wire: WireId,
-    tree: &FxHashSet<WireId>,
+    tree: &DeviceSet<WireId>,
     trace: &AStarTrace,
 ) {
     let chipdb = ctx.chipdb();

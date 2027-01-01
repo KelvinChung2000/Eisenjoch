@@ -8,7 +8,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use super::device::Device;
 use super::storage::TileSlotMap;
 use super::{DeterministicRng, SiteRouter};
-use crate::chipdb::{BelId, ChipDb, PackageSites, PipId, WireId};
+use crate::chipdb::{BelId, ChipDb, DeviceMap, DeviceSet, PackageSites, PipId, WireId};
 use crate::common::{DelayT, IdString, IdStringPool, PlaceStrength};
 use crate::live::Live;
 use crate::netlist::{CellId, Design, NetId, Property};
@@ -23,9 +23,9 @@ pub struct Context {
 
     pub(super) bel_to_cell: TileSlotMap<Option<CellId>>,
     /// Only bound wires are stored; a dense per-slot table would be gigabytes on a large device.
-    pub(super) wire_to_net: FxHashMap<(u32, u32), (NetId, PlaceStrength)>,
+    pub(super) wire_to_net: DeviceMap<WireId, (NetId, PlaceStrength)>,
     /// Sparse, like `wire_to_net`.
-    pub(super) pip_to_net: FxHashMap<(u32, u32), (NetId, PlaceStrength)>,
+    pub(super) pip_to_net: DeviceMap<PipId, (NetId, PlaceStrength)>,
 
     /// Shared so placers index these lists instead of copying them.
     pub(super) bucket_bels: FxHashMap<IdString, Arc<[BelId]>>,
@@ -36,9 +36,9 @@ pub struct Context {
     /// BELs no placer may choose, from PCF `prohibit_bel`.
     pub(super) prohibited_bels: FxHashSet<BelId>,
     /// Canonical nodes no net may bind, from PCF `prohibit_wire`.
-    pub(super) prohibited_wires: FxHashSet<WireId>,
+    pub(super) prohibited_wires: DeviceSet<WireId>,
     /// Pips no router may take: those PCF `prohibit_pip` names and those touching a prohibited node.
-    pub(super) prohibited_pips: FxHashSet<PipId>,
+    pub(super) prohibited_pips: DeviceSet<PipId>,
 
     pub(super) settings: FxHashMap<IdString, Property>,
     pub(super) speed_grade_idx: usize,
@@ -75,14 +75,14 @@ impl Context {
             device,
             design: Design::new(),
             bel_to_cell,
-            wire_to_net: FxHashMap::default(),
-            pip_to_net: FxHashMap::default(),
+            wire_to_net: DeviceMap::default(),
+            pip_to_net: DeviceMap::default(),
             bucket_bels: FxHashMap::default(),
             cell_type_aliases: FxHashMap::default(),
             package: None,
             prohibited_bels: FxHashSet::default(),
-            prohibited_wires: FxHashSet::default(),
-            prohibited_pips: FxHashSet::default(),
+            prohibited_wires: DeviceSet::default(),
+            prohibited_pips: DeviceSet::default(),
             settings: FxHashMap::default(),
             speed_grade_idx: 0,
             clock_skew: None,

@@ -7,10 +7,10 @@
 use std::hash::Hash;
 use std::sync::{OnceLock, RwLock};
 
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashMap;
 
 use super::{Context, PinWireFault};
-use crate::chipdb::{BelId, Direction, EveryArc, NodeId, RoutingGraph, WireId};
+use crate::chipdb::{BelId, DeviceSet, Direction, EveryArc, NodeId, RoutingGraph, WireId};
 use crate::netlist::{CellPin, PortType};
 
 /// The routability rule of `isBelLocationValid`, with each `(source, sink)` search cached. A GND or VCC net starts from every
@@ -19,7 +19,7 @@ use crate::netlist::{CellPin, PortType};
 pub struct Reachability {
     hub: OnceLock<Hub>,
     paths: RwLock<FxHashMap<(WireId, WireId), bool>>,
-    constants: RwLock<FxHashMap<i32, FxHashSet<WireId>>>,
+    constants: RwLock<FxHashMap<i32, DeviceSet<WireId>>>,
 }
 
 /// One well-connected node. A source that reaches it and a sink that it reaches have a path,
@@ -125,7 +125,7 @@ impl Reachability {
             &self.constants,
             constant,
             reached_from_constant,
-            |reached: &FxHashSet<WireId>| reached.contains(&sink),
+            |reached: &DeviceSet<WireId>| reached.contains(&sink),
         )
     }
 
@@ -183,7 +183,7 @@ fn downhill_of(
 ) -> impl Iterator<Item = WireId> + '_ {
     let graph = ctx.chipdb().routing_graph();
     let mut stack: Vec<WireId> = sources.into_iter().collect();
-    let mut visited: FxHashSet<WireId> = stack.iter().copied().collect();
+    let mut visited: DeviceSet<WireId> = stack.iter().copied().collect();
     std::iter::from_fn(move || {
         let wire = stack.pop()?;
         for arc in graph.expand(Direction::Downhill, graph.node(wire), &EveryArc) {

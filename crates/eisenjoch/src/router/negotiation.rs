@@ -1,7 +1,7 @@
 //! PathFinder negotiation state shared by nRoute and the raster router: present
 //! and history congestion costs per wire, and the usage that drives them.
 
-use crate::chipdb::WireId;
+use crate::chipdb::{DeviceMap, WireId};
 use crate::netlist::{Design, NetId};
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -40,9 +40,9 @@ impl Default for NegotiationCfg {
 pub struct NegotiationState {
     pub cfg: NegotiationCfg,
     pub present_cost: f64,
-    pub wire_history: FxHashMap<WireId, f64>,
-    pub wire_usage: FxHashMap<WireId, u32>,
-    external_hints: FxHashMap<WireId, f64>,
+    pub wire_history: DeviceMap<WireId, f64>,
+    pub wire_usage: DeviceMap<WireId, u32>,
+    external_hints: DeviceMap<WireId, f64>,
     pub rip_up_count: FxHashMap<NetId, u32>,
 }
 
@@ -52,9 +52,9 @@ impl NegotiationState {
         Self {
             cfg,
             present_cost,
-            wire_history: FxHashMap::default(),
-            wire_usage: FxHashMap::default(),
-            external_hints: FxHashMap::default(),
+            wire_history: DeviceMap::default(),
+            wire_usage: DeviceMap::default(),
+            external_hints: DeviceMap::default(),
             rip_up_count: FxHashMap::default(),
         }
     }
@@ -77,7 +77,7 @@ impl NegotiationState {
         self.external_hints.insert(wire, hint);
     }
 
-    pub fn external_hints(&self) -> &FxHashMap<WireId, f64> {
+    pub fn external_hints(&self) -> &DeviceMap<WireId, f64> {
         &self.external_hints
     }
 

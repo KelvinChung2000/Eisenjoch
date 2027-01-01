@@ -3,9 +3,7 @@
 
 use std::cmp::Reverse;
 
-use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
-
-use crate::chipdb::{ChipDb, Direction, EveryArc, PipArc, PipId, WireId};
+use crate::chipdb::{ChipDb, DeviceMap, DeviceSet, Direction, EveryArc, PipArc, PipId, WireId};
 use crate::common::DelayT;
 use crate::context::Context;
 use crate::metrics::BoundingBox;
@@ -62,7 +60,7 @@ impl PathCostModel for RasterCostModel<'_> {
 pub(super) fn route_sink(
     ctx: &Context,
     model: &impl PathCostModel,
-    tree: &FxHashSet<WireId>,
+    tree: &DeviceSet<WireId>,
     sink_wire: WireId,
     visit_limit: Option<usize>,
 ) -> AStarResult {
@@ -162,7 +160,7 @@ fn node_touches_tile(chipdb: &ChipDb, wire: WireId, tile: i32) -> bool {
 fn segment_astar(
     ctx: &Context,
     model: &SegmentCostModel,
-    src_wires: &FxHashSet<WireId>,
+    src_wires: &DeviceSet<WireId>,
     sink: Option<WireId>,
     visit_limit: VisitBudget,
 ) -> Option<(Vec<PipId>, WireId)> {
@@ -187,8 +185,7 @@ fn segment_astar(
     let graph = chipdb.routing_graph();
     let harvest_capacity = src_wires.len().saturating_mul(8).max(16);
     astar_flood(ctx, model, src_wires, anchor, visit_limit, |visits| {
-        let mut scores: HarvestScores =
-            FxHashMap::with_capacity_and_hasher(harvest_capacity, FxBuildHasher);
+        let mut scores: HarvestScores = DeviceMap::with_capacity(harvest_capacity);
         for visit in visits.all() {
             scores.insert(graph.wire(visit.node), visit.score());
         }
@@ -202,7 +199,7 @@ fn segment_astar(
 
 /// The score of every wire a flood reached. Equal scores go to the wire this map yields first,
 /// so its capacity, growth and insertion order decide the corridor router's results.
-type HarvestScores = FxHashMap<WireId, PathCost>;
+type HarvestScores = DeviceMap<WireId, PathCost>;
 
 struct LocalCostModel {
     net: NetId,
@@ -227,7 +224,7 @@ impl PathCostModel for LocalCostModel {
 pub(super) fn local_route(
     ctx: &Context,
     net: NetId,
-    src_wires: &FxHashSet<WireId>,
+    src_wires: &DeviceSet<WireId>,
     dst_wire: WireId,
 ) -> Option<Vec<PipId>> {
     let options = AStarOptions {
@@ -241,7 +238,7 @@ pub(super) fn local_route(
 pub(super) fn segment_route(
     ctx: &Context,
     net: NetId,
-    src_wires: &FxHashSet<WireId>,
+    src_wires: &DeviceSet<WireId>,
     dst_wire: WireId,
     path: &[(i32, i32)],
     congestion: &CongestionMap,
@@ -253,7 +250,7 @@ pub(super) fn segment_route(
     let chipdb = ctx.chipdb();
     let runs = straight_runs(path);
     let mut all_pips: Vec<PipId> = Vec::new();
-    let mut current_wires: FxHashSet<WireId> = src_wires.clone();
+    let mut current_wires: DeviceSet<WireId> = src_wires.clone();
     for (index, run) in runs.iter().enumerate() {
         let is_last = index + 1 == runs.len();
         let (first, goal) = (run[0], run[run.len() - 1]);
@@ -323,7 +320,7 @@ mod tests {
             bbox: None,
             congestion: &CongestionMap::new(ctx.chipdb().width(), ctx.chipdb().height(), 0.0),
         };
-        route_sink(ctx, &model, &FxHashSet::from_iter([W0]), W1, Some(10_000)).path
+        route_sink(ctx, &model, &DeviceSet::from_iter([W0]), W1, Some(10_000)).path
     }
 
     #[test]

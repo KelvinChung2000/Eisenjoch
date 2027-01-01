@@ -1,10 +1,8 @@
 //! Scoped rip-up: free a stuck net by ripping up the few nets blocking its
 //! shortest corridor, rerouting them, and rolling everything back on failure.
 
-use rustc_hash::{FxHashMap, FxHashSet};
-
 use super::sink_wires;
-use crate::chipdb::{PipId, WireId};
+use crate::chipdb::{DeviceMap, DeviceSet, PipId, WireId};
 use crate::common::DelayT;
 use crate::context::Context;
 use crate::metrics::{compute_bbox, BoundingBox};
@@ -74,7 +72,7 @@ fn blockers_on(ctx: &Context, net: NetId, path: &[PipId]) -> Vec<NetId> {
 #[derive(Clone, Copy)]
 pub(super) struct Sweep<'a> {
     pub(super) scope: &'a RouteScope,
-    pub(super) wire_penalty: &'a FxHashMap<WireId, DelayT>,
+    pub(super) wire_penalty: &'a DeviceMap<WireId, DelayT>,
     pub(super) lookahead: &'a Lookahead,
 }
 
@@ -82,7 +80,7 @@ impl Sweep<'_> {
     fn query<'q>(
         &'q self,
         net: NetId,
-        src_wires: &'q FxHashSet<WireId>,
+        src_wires: &'q DeviceSet<WireId>,
         dst_wire: WireId,
         bbox: &'q BoundingBox,
         visit_limit: Option<usize>,

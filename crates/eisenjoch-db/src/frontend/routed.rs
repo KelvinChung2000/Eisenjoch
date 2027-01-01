@@ -5,7 +5,7 @@ use thiserror::Error;
 
 use super::helpers::parse_property;
 use super::parser::{parse_netlist_value, top_module, ConstantDrivers};
-use crate::chipdb::{BelId, ChipDb, NameError, WireId};
+use crate::chipdb::{BelId, ChipDb, DeviceMap, NameError, WireId};
 use crate::common::{DelayT, IdString, IdStringPool, PlaceStrength};
 use crate::netlist::{CellId, CellInfo, Cluster, Design, NetInfo, PipMap, Property, Rect};
 
@@ -143,7 +143,7 @@ struct CellState {
 }
 
 struct NetState {
-    wires: FxHashMap<WireId, PipMap>,
+    wires: DeviceMap<WireId, PipMap>,
     clock_period: Option<DelayT>,
     region: Option<u32>,
 }
@@ -411,9 +411,9 @@ impl Decoder<'_> {
             .map_err(|fault| (RoutedAttribute::Region, fault))
     }
 
-    fn routing(&self, net: &NetInfo) -> Result<FxHashMap<WireId, PipMap>, AttributeFault> {
+    fn routing(&self, net: &NetInfo) -> Result<DeviceMap<WireId, PipMap>, AttributeFault> {
         let Some(value) = self.attr(&net.attrs, RoutedAttribute::Routing) else {
-            return Ok(FxHashMap::default());
+            return Ok(DeviceMap::default());
         };
         let fields: Vec<&str> = string(value)?.split_terminator(';').collect();
         let (entries, remainder) = fields.as_chunks::<3>();
@@ -422,7 +422,7 @@ impl Decoder<'_> {
                 pieces: fields.len(),
             });
         }
-        let mut wires = FxHashMap::default();
+        let mut wires = DeviceMap::default();
         for &[wire_name, pip_name, strength] in entries {
             let wire = self.chipdb.wire_by_name(wire_name)?;
             let pip = match pip_name {

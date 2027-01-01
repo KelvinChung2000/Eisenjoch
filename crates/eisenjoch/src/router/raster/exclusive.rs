@@ -2,8 +2,6 @@
 
 use std::cmp::Reverse;
 
-use rustc_hash::{FxHashMap, FxHashSet};
-
 use super::census::{partial_summary, search_summary, Progress};
 use super::corridor::{raster_corridor, CongestionMap};
 use super::ripup::{wide_bbox, Sweep};
@@ -12,7 +10,7 @@ use super::{
     needs_routing, pin_wires, sink_wires, sort_by_distance, wire_distance, RasterRouterCfg,
     PROGRESS_EVERY_NETS,
 };
-use crate::chipdb::WireId;
+use crate::chipdb::{DeviceMap, DeviceSet, WireId};
 use crate::common::{DelayT, PlaceStrength};
 use crate::context::Context;
 use crate::netlist::NetId;
@@ -316,7 +314,7 @@ impl<'a> ExclusiveRun<'a> {
         tally.routed += 1;
     }
 
-    fn history_penalty(&self) -> FxHashMap<WireId, DelayT> {
+    fn history_penalty(&self) -> DeviceMap<WireId, DelayT> {
         let multiplier = self.negotiation.cfg.history_cost_multiplier;
         self.negotiation
             .wire_history
@@ -361,7 +359,7 @@ impl<'a> ExclusiveRun<'a> {
         &mut self,
         ctx: &mut Context,
         net: NetId,
-        wire_penalty: &FxHashMap<WireId, DelayT>,
+        wire_penalty: &DeviceMap<WireId, DelayT>,
         tally: &mut CleanupTally,
     ) {
         let Ok(Some(source_wire)) = resolve_source_wire(ctx, net) else {
@@ -439,7 +437,7 @@ impl<'a> ExclusiveRun<'a> {
             &self.congestion,
             self.cfg.filter_radius,
         );
-        let nodes: FxHashSet<WireId> = tiles
+        let nodes: DeviceSet<WireId> = tiles
             .into_iter()
             .flat_map(|tile| {
                 (0..chipdb.num_wires_in_tile(tile))

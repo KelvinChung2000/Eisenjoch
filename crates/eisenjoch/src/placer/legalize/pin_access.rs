@@ -3,7 +3,7 @@
 
 use super::common::{bound_cells, PinOwnership};
 use super::sorted::Candidate;
-use crate::chipdb::{BelId, Direction, EveryArc, PipArc, WireId};
+use crate::chipdb::{BelId, DeviceMap, Direction, EveryArc, PipArc, WireId};
 use crate::context::Context;
 use crate::netlist::{CellId, CellPin, NetId};
 use rustc_hash::FxHashMap;
@@ -102,7 +102,7 @@ fn rank_pin_access(
 /// a wire between branches, so retain its largest claim on that wire.
 #[derive(Default)]
 pub(super) struct AccessDemand {
-    total: FxHashMap<WireId, f64>,
+    total: DeviceMap<WireId, f64>,
     by_net: FxHashMap<(WireId, NetId), f64>,
 }
 

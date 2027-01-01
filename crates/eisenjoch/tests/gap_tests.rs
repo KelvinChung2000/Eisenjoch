@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use common::{add_net, context_with_fasm_names, fasm_section_for, make_context};
 use eisenjoch::chipdb::fabric::{Fabric, FabricPip, FabricTileType};
 use eisenjoch::chipdb::fasm_section::{with_fasm_section, Bit, FasmSection, PipKind};
-use eisenjoch::chipdb::{ChipDb, FormatVersion, PipId, WireId};
+use eisenjoch::chipdb::{ChipDb, DeviceMap, FormatVersion, PipId, WireId};
 use eisenjoch::context::{Context, DeterministicRng};
 use eisenjoch::netlist::NetId;
 use eisenjoch::router::gaps::{
@@ -443,8 +443,8 @@ fn gap_needs_a_start() {
 /// What the design and the outcomes other than one ask of nodes and bits.
 struct Others<'a> {
     ctx: &'a Context,
-    owners: FxHashMap<WireId, NetId>,
-    drivers: FxHashMap<WireId, PipId>,
+    owners: DeviceMap<WireId, NetId>,
+    drivers: DeviceMap<WireId, PipId>,
     bits: FxHashMap<(i32, u32), bool>,
 }
 
@@ -469,8 +469,8 @@ impl<'a> Others<'a> {
         let chipdb = ctx.chipdb();
         let mut others = Self {
             ctx,
-            owners: FxHashMap::default(),
-            drivers: FxHashMap::default(),
+            owners: DeviceMap::default(),
+            drivers: DeviceMap::default(),
             bits: FxHashMap::default(),
         };
         for gap in gaps {

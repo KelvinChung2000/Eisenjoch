@@ -4,14 +4,12 @@
 //! and folds them back. Under the [`ForwardField`] of a net, a search pops by d + min(F, cap),
 //! which settles towards the tree of the net and keeps every settled d exact.
 
-use rustc_hash::FxHashSet;
-
 use super::costs::DelayWeight;
 use super::forward_field::{ForwardField, TreeStamp};
 use super::frontier::{Frontier, Potential};
 use super::lent::Lent;
 use super::node_distances::NodeDistances;
-use crate::chipdb::{NodeId, WireId};
+use crate::chipdb::{DeviceSet, NodeId, WireId};
 use crate::common::DelayT;
 use crate::context::Context;
 use crate::metrics::BoundingBox;
@@ -117,7 +115,7 @@ impl CostToGo {
     pub fn settled_sources(
         &self,
         ctx: &Context,
-        sources: &FxHashSet<WireId>,
+        sources: &DeviceSet<WireId>,
         field: &ForwardField,
     ) -> Vec<(NodeId, DelayT)> {
         if self.settled.len() < sources.len() {

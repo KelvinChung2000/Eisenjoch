@@ -4,9 +4,9 @@
 //! conflict causes a search, and every move lowers the potential of the
 //! congestion game, so the nets of a round cannot oscillate.
 
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashMap;
 
-use crate::chipdb::{PipId, WireId};
+use crate::chipdb::{DeviceMap, DeviceSet, PipId, WireId};
 use crate::context::Context;
 use crate::netlist::NetId;
 use crate::speculation::{interleaved_rounds, speculate_round};
@@ -126,7 +126,7 @@ impl BetterResponses<'_> {
         tables: &mut NetTables,
     ) -> Result<Response, RouterError> {
         let held = &negotiation.plans[&net];
-        let own: FxHashSet<WireId> = held.wires.iter().copied().collect();
+        let own: DeviceSet<WireId> = held.wires.iter().copied().collect();
         let kept_connections = reroute.kept.len();
         let plan = compute_route_nroute(
             self.ctx,
@@ -162,7 +162,7 @@ impl BetterResponses<'_> {
         } = response;
         let net = new.net;
         let held = &negotiation.plans[&net];
-        let own: FxHashSet<WireId> = held.wires.iter().copied().collect();
+        let own: DeviceSet<WireId> = held.wires.iter().copied().collect();
         let prices = Prices {
             ctx: self.ctx,
             rivals: RivalCosts::without(&negotiation.state, &own),
@@ -187,7 +187,7 @@ impl BetterResponses<'_> {
 }
 
 /// The delay from the source to each wire of a route tree.
-type TreeDelays = FxHashMap<WireId, f64>;
+type TreeDelays = DeviceMap<WireId, f64>;
 
 /// What a net pays for its wires and delays while its rivals stand still.
 struct Prices<'a> {
@@ -240,7 +240,7 @@ impl Prices<'_> {
     fn branch_to(
         &self,
         tree: &TreeDelays,
-        parents: &FxHashMap<WireId, PipId>,
+        parents: &DeviceMap<WireId, PipId>,
         sink_wire: WireId,
     ) -> SinkRoute {
         let mut pips: Vec<PipId> = climb(self.ctx, parents, sink_wire)
@@ -281,7 +281,7 @@ impl Prices<'_> {
 /// Drop the tables of sinks that keep their route: those in `kept`, or all
 /// sinks when the net does not reroute.
 fn free_idle(mut tables: NetTables, kept: Option<&[SinkRoute]>) -> NetTables {
-    let kept: Option<FxHashSet<WireId>> =
+    let kept: Option<DeviceSet<WireId>> =
         kept.map(|kept| kept.iter().map(|route| route.sink_wire).collect());
     tables.sinks.retain(|sink, table| {
         table.spans_device || kept.as_ref().is_some_and(|kept| !kept.contains(sink))
@@ -311,7 +311,7 @@ mod tests {
     /// `count` sinks with two routes of two pips each, no wire shared by any two routes.
     fn sinks_with_two_routes(chipdb: &ChipDb, count: usize) -> Vec<[SinkRoute; 2]> {
         let graph = chipdb.routing_graph();
-        let mut used: FxHashSet<WireId> = FxHashSet::default();
+        let mut used: DeviceSet<WireId> = DeviceSet::default();
         let mut sinks = Vec::new();
         for pip in chipdb.pips() {
             let sink_wire = graph.wire(graph.node(chipdb.pip_dst_wire(pip)));

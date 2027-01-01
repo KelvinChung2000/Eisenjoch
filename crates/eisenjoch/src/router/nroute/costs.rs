@@ -1,12 +1,10 @@
 //! The edge costs of an nRoute search: the delay of each pip under the weight of its sink, and
 //! the congestion of each wire as the rivals of the net leave it.
 
-use rustc_hash::{FxHashMap, FxHashSet};
-
 use super::config::PRIORITY_CRITICALITY;
 use super::cost_to_go::FloorPenalty;
 use super::NRouteState;
-use crate::chipdb::{PipArc, PipId, WireId};
+use crate::chipdb::{DeviceMap, DeviceSet, PipArc, PipId, WireId};
 use crate::common::DelayT;
 use crate::context::Context;
 use crate::metrics::BoundingBox;
@@ -95,7 +93,7 @@ pub(super) fn delay_of(value: f64) -> Option<DelayT> {
 
 pub(super) enum SinkWeights {
     Uniform,
-    Timed(FxHashMap<WireId, DelayWeight>),
+    Timed(DeviceMap<WireId, DelayWeight>),
 }
 
 impl SinkWeights {
@@ -137,7 +135,7 @@ pub(super) enum SinkOrder {
 pub(super) struct RivalCosts<'a> {
     pub(super) state: &'a NRouteState,
     /// The wires `state` still counts the net on.
-    pub(super) own: Option<&'a FxHashSet<WireId>>,
+    pub(super) own: Option<&'a DeviceSet<WireId>>,
 }
 
 impl<'a> RivalCosts<'a> {
@@ -147,7 +145,7 @@ impl<'a> RivalCosts<'a> {
     }
 
     /// For a net `state` counts once on each of `own`.
-    pub(super) fn without(state: &'a NRouteState, own: &'a FxHashSet<WireId>) -> Self {
+    pub(super) fn without(state: &'a NRouteState, own: &'a DeviceSet<WireId>) -> Self {
         Self {
             state,
             own: Some(own),
@@ -202,7 +200,7 @@ pub(super) enum TreeGrowth {
     Free,
     /// The delay cost from the net's source to that wire, so a critical
     /// connection joins where its whole path is fastest.
-    DelayFromSource(FxHashMap<WireId, PathCost>),
+    DelayFromSource(DeviceMap<WireId, PathCost>),
 }
 
 impl TreeGrowth {
@@ -290,7 +288,7 @@ mod tests {
     ) {
         let wire = WireId::new(0, 0);
         let state = NegotiationState::new(NegotiationCfg::default());
-        let growth = TreeGrowth::DelayFromSource(FxHashMap::from_iter([(wire, 1_000)]));
+        let growth = TreeGrowth::DelayFromSource(DeviceMap::from_iter([(wire, 1_000)]));
         let bbox = BoundingBox {
             x0: 0,
             y0: 0,

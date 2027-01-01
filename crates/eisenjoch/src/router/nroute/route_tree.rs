@@ -1,16 +1,14 @@
 //! Walks over the route tree of one net, held or planned, by the pip into each of its wires.
 
-use rustc_hash::{FxHashMap, FxHashSet};
-
 use super::NRouteState;
-use crate::chipdb::{PipId, WireId};
+use crate::chipdb::{DeviceMap, DeviceSet, PipId, WireId};
 use crate::context::Context;
 use crate::netlist::NetId;
 use crate::router::net::{RoutePlan, SinkRoute};
 use crate::router::search::astar::{default_pip_cost, PathCost};
 use crate::sta::{DelayBounds, InterconnectError, InterconnectModel};
 
-pub(super) fn plan_parents(ctx: &Context, plan: &RoutePlan) -> FxHashMap<WireId, PipId> {
+pub(super) fn plan_parents(ctx: &Context, plan: &RoutePlan) -> DeviceMap<WireId, PipId> {
     let chipdb = ctx.chipdb();
     plan.sink_routes
         .iter()
@@ -24,7 +22,7 @@ pub(super) fn tree_parents(
     ctx: &Context,
     net: NetId,
     routes: &[SinkRoute],
-) -> FxHashMap<WireId, PipId> {
+) -> DeviceMap<WireId, PipId> {
     let held = ctx
         .design
         .net(net)
@@ -40,7 +38,7 @@ pub(super) fn tree_parents(
 
 pub(super) fn tree_parent(
     ctx: &Context,
-    parents: &FxHashMap<WireId, PipId>,
+    parents: &DeviceMap<WireId, PipId>,
     wire: WireId,
 ) -> Option<PipId> {
     if let Some(&pip) = parents.get(&wire) {
@@ -58,7 +56,7 @@ pub(super) fn tree_parent(
 /// Each wire on the way from `wire` up to the root of its tree, with the pip into it.
 pub(super) fn climb<'a>(
     ctx: &'a Context,
-    parents: &'a FxHashMap<WireId, PipId>,
+    parents: &'a DeviceMap<WireId, PipId>,
     wire: WireId,
 ) -> impl Iterator<Item = (WireId, PipId)> + 'a {
     let step = |wire| Some((wire, tree_parent(ctx, parents, wire)?));
@@ -71,10 +69,10 @@ pub(super) fn climb<'a>(
 /// earlier one already holds.
 pub(super) fn kept_routes(
     ctx: &Context,
-    parents: &FxHashMap<WireId, PipId>,
+    parents: &DeviceMap<WireId, PipId>,
     sinks: &[WireId],
 ) -> Vec<SinkRoute> {
-    let mut kept_pips: FxHashSet<PipId> = FxHashSet::default();
+    let mut kept_pips: DeviceSet<PipId> = DeviceSet::default();
     sinks
         .iter()
         .map(|&sink_wire| {
@@ -120,7 +118,7 @@ pub(super) fn legal_routes(
 pub(super) fn walks_overused_wire(
     ctx: &Context,
     state: &NRouteState,
-    parents: &FxHashMap<WireId, PipId>,
+    parents: &DeviceMap<WireId, PipId>,
     sink: WireId,
 ) -> bool {
     let mut cursor = sink;
@@ -141,10 +139,10 @@ pub(super) fn delays_from_source(
     ctx: &Context,
     net: NetId,
     routes: &[SinkRoute],
-    tree_wires: &FxHashSet<WireId>,
-) -> FxHashMap<WireId, PathCost> {
+    tree_wires: &DeviceSet<WireId>,
+) -> DeviceMap<WireId, PathCost> {
     let parents = tree_parents(ctx, net, routes);
-    let mut delays: FxHashMap<WireId, PathCost> = FxHashMap::default();
+    let mut delays: DeviceMap<WireId, PathCost> = DeviceMap::default();
     for &wire in tree_wires {
         let mut unsettled = Vec::new();
         let mut cursor = wire;
@@ -170,7 +168,7 @@ pub(super) fn delays_from_source(
 /// The canonical wire of every node the plan's tree holds, one per node.
 pub(super) fn plan_wires(ctx: &Context, plan: &RoutePlan, roots: &[WireId]) -> Vec<WireId> {
     let chipdb = ctx.chipdb();
-    let wires: FxHashSet<WireId> = std::iter::once(plan.source_wire)
+    let wires: DeviceSet<WireId> = std::iter::once(plan.source_wire)
         .chain(roots.iter().copied())
         .chain(
             plan.sink_routes
@@ -193,7 +191,7 @@ pub(super) fn plan_delay(
     ctx: &Context,
     model: &InterconnectModel,
     plan: &RoutePlan,
-    parents: &FxHashMap<WireId, PipId>,
+    parents: &DeviceMap<WireId, PipId>,
     sink_wire: WireId,
 ) -> Result<DelayBounds, InterconnectError> {
     let chipdb = ctx.chipdb();

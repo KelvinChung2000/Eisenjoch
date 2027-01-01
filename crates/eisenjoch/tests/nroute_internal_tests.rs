@@ -1,7 +1,7 @@
 mod common;
 
 use eisenjoch::chipdb::testutil::Neighbours;
-use eisenjoch::chipdb::{BelId, PipArc, PipId, WireId};
+use eisenjoch::chipdb::{BelId, DeviceMap, DeviceSet, PipArc, PipId, WireId};
 use eisenjoch::common::{DelayT, PlaceStrength};
 use eisenjoch::context::Context;
 use eisenjoch::metrics::{compute_bbox, BoundingBox};
@@ -17,10 +17,10 @@ use eisenjoch::router::search::astar::{
     arc_cost, astar_search, default_pip_cost, AStarOptions, PathCost, PathCostModel, VisitBudget,
 };
 use rstest::rstest;
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashSet;
 use std::num::NonZeroU32;
 
-fn wire_set(wires: &[WireId]) -> FxHashSet<WireId> {
+fn wire_set(wires: &[WireId]) -> DeviceSet<WireId> {
     wires.iter().copied().collect()
 }
 
@@ -286,7 +286,7 @@ fn source_and_sink(ctx: &Context, source_rank: usize, hops: usize) -> (WireId, W
         .filter(|&wire| graph.downhill_of(wire).next().is_some())
         .nth(source_rank)
         .expect("the example chipdb has the ranked node");
-    let mut seen: FxHashSet<WireId> = wire_set(&[source]);
+    let mut seen: DeviceSet<WireId> = wire_set(&[source]);
     let mut level = vec![source];
     for _ in 0..hops {
         let mut next = Vec::new();
@@ -436,7 +436,7 @@ fn reverse_search_split_by_a_close_settles_in_one_shot_order(
     assert_eq!(settled, expected);
 }
 
-fn field_of(ctx: &Context, bbox: BoundingBox, tree: &FxHashSet<WireId>) -> ForwardField {
+fn field_of(ctx: &Context, bbox: BoundingBox, tree: &DeviceSet<WireId>) -> ForwardField {
     let mut field = ForwardField::new(
         ctx,
         bbox,
@@ -450,7 +450,7 @@ fn field_of(ctx: &Context, bbox: BoundingBox, tree: &FxHashSet<WireId>) -> Forwa
 /// The canonical wires exactly `hops` pips uphill of `sink`, in wire order.
 fn uphill_of(ctx: &Context, sink: WireId, hops: usize) -> Vec<WireId> {
     let graph = ctx.chipdb().routing_graph();
-    let mut seen: FxHashSet<WireId> = wire_set(&[sink]);
+    let mut seen: DeviceSet<WireId> = wire_set(&[sink]);
     let mut level = vec![sink];
     for _ in 0..hops {
         let mut next = Vec::new();
@@ -490,7 +490,7 @@ fn a_directed_reverse_search_keeps_every_settled_distance_exact(
     let changed = wire_set(&[pick(&farther, farther.len() - 1)]);
 
     let mut directed = CostToGo::new(&ctx, sink, bbox, penalty);
-    let mut search = |sources: &FxHashSet<WireId>, field: &mut ForwardField| {
+    let mut search = |sources: &DeviceSet<WireId>, field: &mut ForwardField| {
         astar_route_nroute(
             &ctx,
             sources,
@@ -699,7 +699,7 @@ struct Dijkstra<'a> {
 /// [`Dijkstra`] from a tree whose wires lie `delays` behind the net's source.
 struct FromTree<'a> {
     edges: Dijkstra<'a>,
-    delays: &'a FxHashMap<WireId, PathCost>,
+    delays: &'a DeviceMap<WireId, PathCost>,
 }
 
 impl PathCostModel for FromTree<'_> {
@@ -745,13 +745,13 @@ fn a_tree_with_delay_behind_it_costs_what_dijkstra_costs(
             .step_by(97),
     );
     tree.retain(|&wire| wire != sink);
-    let delays: FxHashMap<WireId, PathCost> = tree
+    let delays: DeviceMap<WireId, PathCost> = tree
         .into_iter()
         .take(tree_size)
         .enumerate()
         .map(|(rank, wire)| (wire, delay_step * (1 + rank as PathCost % 7)))
         .collect();
-    let sources: FxHashSet<WireId> = delays.keys().copied().collect();
+    let sources: DeviceSet<WireId> = delays.keys().copied().collect();
     let bbox = full_device(&ctx);
     let penalty = floor_penalty(&state.cfg);
     let weight = DelayWeight::of_criticality(criticality);
@@ -852,7 +852,7 @@ fn two_heap_search_costs_what_dijkstra_costs_on_a_congested_path(
     let chipdb = ctx.chipdb();
     let mut state = nroute_state(&NRouteCfg::default());
     let (source, sink) = source_and_sink(&ctx, source_rank, hops);
-    let sources_of = |tree_size: usize| -> FxHashSet<WireId> {
+    let sources_of = |tree_size: usize| -> DeviceSet<WireId> {
         let others = chipdb
             .wires()
             .filter(|&wire| chipdb.canonical_wire(wire) == wire && wire != sink)

@@ -1,0 +1,15 @@
+id: rust-no-hash-map-of-nodes
+valid:
+  - "let parents: DeviceMap<WireId, PipId> = DeviceMap::default();"
+  - "struct Access { by_net: FxHashMap<(WireId, NetId), f64> }"
+  - "fn wires_of(names: &FxHashMap<IdString, WireId>) {}"
+  - |
+    use ruststa::engine::types::NodeId;
+    struct Points { next: FxHashMap<NodeId, f64> }
+invalid:
+  - "fn grow(tree: &FxHashSet<WireId>) {}"
+  - "let drivers = HashMap::<PipId, NetId>::new();"
+  - "struct Held { nets: FxHashMap<NetId, FxHashMap<WireId, PipId>> }"
+  - |
+    use crate::chipdb::{NodeId, WireId};
+    struct Labels { cost: FxHashMap<NodeId, f64> }

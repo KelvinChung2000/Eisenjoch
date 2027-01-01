@@ -20,23 +20,13 @@ impl Context {
         self.bel_to_cell.get_mut(tile, index)
     }
 
-    /// The occupancy key for `wire`: its node's canonical wire. One node is
-    /// one binding however many tiles it crosses, so occupancy grows with the
-    /// routed nodes rather than with their length.
-    #[inline]
-    fn wire_key(&self, wire: WireId) -> Option<(u32, u32)> {
-        let wire = self.chipdb.canonical_wire(wire);
-        Some((
-            u32::try_from(wire.tile()).ok()?,
-            u32::try_from(wire.index()).ok()?,
-        ))
-    }
-
-    /// Return the current binding of `wire`'s node, or `None` if unbound or
-    /// the id is out of range. Any member of the node answers the same.
+    /// Return the current binding of `wire`'s node, or `None` if unbound. Any member of the node
+    /// answers the same, because the canonical wire is the key.
     #[inline]
     pub fn wire_binding(&self, wire: WireId) -> Option<(NetId, PlaceStrength)> {
-        self.wire_to_net.get(&self.wire_key(wire)?).copied()
+        self.wire_to_net
+            .get(&self.chipdb.canonical_wire(wire))
+            .copied()
     }
 
     pub fn bound_wire_count(&self) -> usize {
@@ -45,18 +35,14 @@ impl Context {
 
     #[inline]
     pub(crate) fn pip_binding(&self, pip: PipId) -> Option<(NetId, PlaceStrength)> {
-        self.pip_to_net.get(&pip_key(pip)?).copied()
+        self.pip_to_net.get(&pip).copied()
     }
 
     /// Every bound pip with its net and strength, in no fixed order.
     pub fn bound_pips(&self) -> impl Iterator<Item = (PipId, NetId, PlaceStrength)> + '_ {
         self.pip_to_net
             .iter()
-            .map(|(&(tile, index), &(net, strength))| {
-                let tile = i32::try_from(tile).expect("a bound pip's tile fits an i32");
-                let index = i32::try_from(index).expect("a bound pip's index fits an i32");
-                (PipId::new(tile, index), net, strength)
-            })
+            .map(|(&pip, &(net, strength))| (pip, net, strength))
     }
 
     pub fn bind_bel(
@@ -314,16 +300,16 @@ impl Context {
         net_idx: impl Into<NetId>,
         strength: PlaceStrength,
     ) {
-        if let Some(key) = self.wire_key(wire.into()) {
-            self.wire_to_net.insert(key, (net_idx.into(), strength));
+        let wire = self.chipdb.canonical_wire(wire.into());
+        if wire.is_valid() {
+            self.wire_to_net.insert(wire, (net_idx.into(), strength));
         }
     }
 
     /// No-op if not bound.
     pub fn unbind_wire(&mut self, wire: impl Into<WireId>) {
-        if let Some(key) = self.wire_key(wire.into()) {
-            self.wire_to_net.remove(&key);
-        }
+        let wire = self.chipdb.canonical_wire(wire.into());
+        self.wire_to_net.remove(&wire);
     }
 
     /// Bind `wire`'s node to `net`, or return `Err(wire)` if a different net
@@ -349,16 +335,15 @@ impl Context {
         net_idx: impl Into<NetId>,
         strength: PlaceStrength,
     ) {
-        if let Some(key) = pip_key(pip.into()) {
-            self.pip_to_net.insert(key, (net_idx.into(), strength));
+        let pip = pip.into();
+        if pip.is_valid() {
+            self.pip_to_net.insert(pip, (net_idx.into(), strength));
         }
     }
 
     /// No-op if not bound.
     pub fn unbind_pip(&mut self, pip: impl Into<PipId>) {
-        if let Some(key) = pip_key(pip.into()) {
-            self.pip_to_net.remove(&key);
-        }
+        self.pip_to_net.remove(&pip.into());
     }
 }
 
@@ -367,14 +352,6 @@ fn bel_key(bel: BelId) -> Option<(usize, usize)> {
     Some((
         usize::try_from(bel.tile()).ok()?,
         usize::try_from(bel.index()).ok()?,
-    ))
-}
-
-#[inline]
-fn pip_key(pip: PipId) -> Option<(u32, u32)> {
-    Some((
-        u32::try_from(pip.tile()).ok()?,
-        u32::try_from(pip.index()).ok()?,
     ))
 }
 

@@ -1,7 +1,7 @@
 mod common;
 
 use eisenjoch::chipdb::testutil::Neighbours;
-use eisenjoch::chipdb::{BelId, PipArc, PipId, WireId};
+use eisenjoch::chipdb::{BelId, DeviceMap, PipArc, PipId, WireId};
 use eisenjoch::common::{DelayT, PlaceStrength};
 use eisenjoch::context::Context;
 use eisenjoch::metrics::{compute_bbox, BoundingBox};
@@ -24,7 +24,7 @@ use eisenjoch::sta::{
     CritNorm, InterconnectModel, InterconnectStage, NetSink, StaSession, NOTIONAL_CLASSLESS_PIPS,
 };
 use rstest::rstest;
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashSet;
 use std::num::NonZeroU32;
 
 #[test]
@@ -112,7 +112,7 @@ fn session(ctx: &Context, stage: InterconnectStage) -> StaSession {
     StaSession::build(ctx, model, stage).expect("session builds the fixture")
 }
 
-fn routed_trees(ctx: &Context) -> Vec<FxHashMap<WireId, Option<PipId>>> {
+fn routed_trees(ctx: &Context) -> Vec<DeviceMap<WireId, Option<PipId>>> {
     collect_routable_nets(ctx)
         .into_iter()
         .map(|net| {
@@ -187,7 +187,7 @@ fn the_initial_pass_counts_each_overused_node_once(#[case] bb_margin: i32) {
         ..NRouteCfg::default()
     };
     let nets = collect_routable_nets(&ctx);
-    let mut holders: FxHashMap<WireId, usize> = FxHashMap::default();
+    let mut holders: DeviceMap<WireId, usize> = DeviceMap::default();
     for &net in &nets {
         NRoute
             .route_nets_report(&mut ctx, &cfg, &[net])
@@ -605,7 +605,7 @@ fn the_hold_fix_clears_hold_within_setup_slack(#[case] hold_fix: bool) {
     assert_eq!(signed_off.domains()[0].failing_endpoints, 0);
 }
 
-type Tree = FxHashMap<WireId, Option<PipId>>;
+type Tree = DeviceMap<WireId, Option<PipId>>;
 
 fn free_trees() -> Vec<(NetId, Tree)> {
     let mut ctx = clocked_baseline(None);
@@ -647,7 +647,7 @@ fn assert_user_locked(ctx: &Context, net: NetId, tree: &Tree) {
 
 fn sink_arc(ctx: &Context, net: NetId, tree: &Tree, sink_wire: WireId) -> Tree {
     let chipdb = ctx.chipdb();
-    let by_node: FxHashMap<WireId, (WireId, Option<PipId>)> = tree
+    let by_node: DeviceMap<WireId, (WireId, Option<PipId>)> = tree
         .iter()
         .map(|(&wire, &pip)| (chipdb.canonical_wire(wire), (wire, pip)))
         .collect();
@@ -864,7 +864,7 @@ fn constant_detour_nearest_the_sink(ctx: &Context, arc: &Tree, sink_wire: WireId
 
 fn assert_one_driver_per_wire(ctx: &Context, net: NetId) {
     let chipdb = ctx.chipdb();
-    let recorded: FxHashMap<WireId, PipId> = ctx
+    let recorded: DeviceMap<WireId, PipId> = ctx
         .design
         .net(net)
         .wires

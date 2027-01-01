@@ -1,7 +1,7 @@
 //! End-to-end routing of upstream nextpnr's placement on `shared_chipdb.bin`, whose
 //! inter-tile wires are real multi-tile nodes, through each of our routers.
 
-use eisenjoch::chipdb::{parse_constids_inc, BelId, ChipDb, PipId, WireId};
+use eisenjoch::chipdb::{parse_constids_inc, BelId, ChipDb, DeviceMap, PipId, WireId};
 use eisenjoch::common::PlaceStrength;
 use eisenjoch::context::Context;
 use eisenjoch::frontend::parse_json;
@@ -98,7 +98,7 @@ fn coverage(ctx: &Context, nets: &[NetId]) -> Coverage {
     for &n in nets {
         let net = ctx.net(n);
         c.wire_entries += net.wires().len();
-        let drivers: HashMap<WireId, PipId> = net
+        let drivers: DeviceMap<WireId, PipId> = net
             .wires()
             .iter()
             .filter_map(|(&wire, entry)| Some((chipdb.canonical_wire(wire), entry.pip?)))

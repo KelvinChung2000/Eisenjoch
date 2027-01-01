@@ -2,7 +2,7 @@ mod common;
 
 use common::{add_cell, add_net, drive, make_example_context, sink};
 
-use eisenjoch::chipdb::{BelId, ChipDb, NameError, NameKind, PipId, WireId};
+use eisenjoch::chipdb::{BelId, ChipDb, DeviceMap, NameError, NameKind, PipId, WireId};
 use eisenjoch::common::{IdStringPool, PlaceStrength};
 use eisenjoch::context::Context;
 use eisenjoch::frontend::{parse_routed_json, AttributeFault, NetlistForm, RoutedAttribute};
@@ -122,7 +122,7 @@ fn integer_wider_than_32_bits_is_rejected() {
 }
 
 type Placements = FxHashMap<String, (Option<BelId>, PlaceStrength)>;
-type Routes = FxHashMap<String, FxHashMap<WireId, (Option<PipId>, PlaceStrength)>>;
+type Routes = FxHashMap<String, DeviceMap<WireId, (Option<PipId>, PlaceStrength)>>;
 
 fn placements(design: &Design, name: impl Fn(eisenjoch::common::IdString) -> String) -> Placements {
     design

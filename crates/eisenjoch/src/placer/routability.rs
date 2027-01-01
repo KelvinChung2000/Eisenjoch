@@ -2,7 +2,7 @@
 //! path that avoids other nets' claimed BEL pin wires? A sink is reported
 //! unreached only when a search drains; budget exits count as inconclusive.
 
-use crate::chipdb::{Direction, PipArc, WireId};
+use crate::chipdb::{DeviceMap, DeviceSet, Direction, PipArc, WireId};
 use crate::common::DelayT;
 use crate::context::Context;
 use crate::metrics::BoundingBox;
@@ -13,7 +13,6 @@ use crate::router::search::astar::{
     astar_search, AStarExit, AStarOptions, PathCost, PathCostModel, VisitBudget,
 };
 use rayon::prelude::*;
-use rustc_hash::{FxHashMap, FxHashSet};
 use std::cmp::Ordering;
 use std::collections::BinaryHeap;
 
@@ -225,7 +224,7 @@ pub fn check_routability_global(ctx: &Context) -> RoutabilityReport {
 }
 
 fn check_net_perpair(ctx: &Context, ownership: &PinOwnership, pins: &NetPins) -> NetVerdict {
-    let sources = FxHashSet::from_iter([pins.driver]);
+    let sources = DeviceSet::from_iter([pins.driver]);
     let (sx, sy) = ctx.chipdb().tile_xy(pins.driver.tile());
     let mut verdict = NetVerdict::default();
     for &sink in &pins.sinks {
@@ -296,7 +295,7 @@ fn check_net_global(ctx: &Context, ownership: &PinOwnership, pins: &NetPins) -> 
 }
 
 struct MultiSearchResult {
-    unreached: FxHashSet<WireId>,
+    unreached: DeviceSet<WireId>,
     visit_count: usize,
     drained: bool,
 }
@@ -320,7 +319,7 @@ fn multi_target_search(
         .iter()
         .map(|&wire| (wire, chipdb.tile_xy(wire.tile())))
         .collect();
-    let heuristic = |tile: i32, unreached: &FxHashSet<WireId>| -> i32 {
+    let heuristic = |tile: i32, unreached: &DeviceSet<WireId>| -> i32 {
         let (wx, wy) = chipdb.tile_xy(tile);
         sink_xy
             .iter()
@@ -330,10 +329,10 @@ fn multi_target_search(
             .unwrap_or(0)
     };
 
-    let mut unreached: FxHashSet<WireId> = pins.sinks.iter().copied().collect();
+    let mut unreached: DeviceSet<WireId> = pins.sinks.iter().copied().collect();
     unreached.remove(&pins.driver);
-    let mut best_cost = FxHashMap::from_iter([(pins.driver, 0)]);
-    let mut expanded: FxHashSet<WireId> = FxHashSet::default();
+    let mut best_cost = DeviceMap::from_iter([(pins.driver, 0)]);
+    let mut expanded: DeviceSet<WireId> = DeviceSet::default();
     let mut heap = BinaryHeap::from([GlobalEntry {
         wire: pins.driver,
         cost: 0,

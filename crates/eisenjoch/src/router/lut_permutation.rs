@@ -5,10 +5,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use rustc_hash::FxHashMap;
 use thiserror::Error;
 
-use crate::chipdb::{Direction, EveryArc, PipId, WireId};
+use crate::chipdb::{DeviceMap, Direction, EveryArc, PipId, WireId};
 use crate::common::{IdString, PlaceStrength};
 use crate::context::Context;
 use crate::netlist::{CellId, NetId, PortType, Property};
@@ -320,13 +319,13 @@ fn slot_ports(ctx: &Context, tile: i32, slot: u16) -> Vec<String> {
 fn lut_input_sinks(
     ctx: &Context,
     slots: &RoutedSlots,
-) -> FxHashMap<WireId, Vec<(CellId, IdString)>> {
+) -> DeviceMap<WireId, Vec<(CellId, IdString)>> {
     let nets: BTreeSet<NetId> = slots
         .values()
         .flat_map(|slot| &slot.routed)
         .map(|r| r.permutation.net)
         .collect();
-    let mut sinks: FxHashMap<WireId, Vec<(CellId, IdString)>> = FxHashMap::default();
+    let mut sinks: DeviceMap<WireId, Vec<(CellId, IdString)>> = DeviceMap::default();
     for net in nets {
         for user in ctx.net(net).users().iter().filter(|user| user.is_valid()) {
             let Some(bel) = ctx.cell(user.cell).bel() else {
@@ -345,7 +344,7 @@ fn lut_input_sinks(
 
 fn slot_luts(
     ctx: &Context,
-    sinks: &FxHashMap<WireId, Vec<(CellId, IdString)>>,
+    sinks: &DeviceMap<WireId, Vec<(CellId, IdString)>>,
     ports: &[String],
     routed: &[RoutedPermutation],
 ) -> Result<BTreeSet<CellId>, LutPermutationError> {

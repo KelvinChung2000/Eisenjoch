@@ -16,7 +16,7 @@ use super::plans::{Negotiated, Negotiation, NetMargins, NetPlan};
 use super::route_tree::{kept_routes, legal_routes, plan_delay, plan_parents, tree_parents};
 use super::timing::TimingDriven;
 use super::NRouteState;
-use crate::chipdb::{Direction, EveryArc, NodeId, NodeMap, PipId, WireId};
+use crate::chipdb::{DeviceMap, DeviceSet, Direction, EveryArc, NodeId, NodeMap, PipId, WireId};
 use crate::common::{BucketQueue, DelayT};
 use crate::context::Context;
 use crate::netlist::{CellPin, NetId};
@@ -465,7 +465,7 @@ impl Repair<'_> {
         net: NetId,
         source_wire: WireId,
         kept: &[SinkRoute],
-    ) -> Result<FxHashMap<WireId, DelayBounds>, RouterError> {
+    ) -> Result<DeviceMap<WireId, DelayBounds>, RouterError> {
         let parents = tree_parents(self.ctx, net, kept);
         let plan = RoutePlan {
             net,
@@ -588,7 +588,7 @@ struct FreeSpace<'a> {
     arc_delays: &'a [Option<DelayBounds>],
     state: &'a NRouteState,
     net: NetId,
-    tree: &'a FxHashMap<WireId, DelayBounds>,
+    tree: &'a DeviceMap<WireId, DelayBounds>,
 }
 
 impl FreeSpace<'_> {
@@ -721,7 +721,7 @@ impl FreeSpace<'_> {
                 .pip
         };
         let mut pips = Vec::new();
-        let mut nodes: FxHashSet<NodeId> = std::iter::once(waypoint).collect();
+        let mut nodes: DeviceSet<NodeId> = std::iter::once(waypoint).collect();
         let mut cursor = waypoint;
         while let Some(pip) = pip_into(ahead, cursor) {
             pips.push(pip);

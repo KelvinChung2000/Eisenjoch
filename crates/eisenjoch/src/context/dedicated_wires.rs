@@ -1,9 +1,7 @@
 //! Wires that the general routing does not reach, such as those of a carry chain between tiles.
 
-use rustc_hash::FxHashSet;
-
 use super::Context;
-use crate::chipdb::{Direction, EveryArc, WireId};
+use crate::chipdb::{DeviceSet, Direction, EveryArc, WireId};
 
 /// The general routing leads to more wires than any dedicated connection has.
 pub(crate) const MOST_DEDICATED_WIRES: usize = 256;
@@ -13,7 +11,7 @@ pub(crate) const MOST_DEDICATED_WIRES: usize = 256;
 pub(crate) fn meets_general_routing(ctx: &Context, wire: WireId, direction: Direction) -> bool {
     let graph = ctx.chipdb().routing_graph();
     let start = graph.node(wire);
-    let mut seen = FxHashSet::from_iter([start]);
+    let mut seen = DeviceSet::from_iter([start]);
     let mut open = vec![start];
     while let Some(node) = open.pop() {
         let next = graph.expand(direction, node, &EveryArc).map(|arc| arc.node);
