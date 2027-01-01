@@ -1,7 +1,9 @@
 //! Thread-safe string interning: an [`IdString`] is an i32 handle into an [`IdStringPool`].
 
-use lasso::{Key, Spur, ThreadedRodeo};
 use std::fmt;
+use std::num::NonZeroUsize;
+
+use lasso::{Capacity, Key, Spur, ThreadedRodeo};
 
 /// Index 0 is the empty string.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -35,6 +37,13 @@ pub struct IdStringPool {
 impl IdStringPool {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub fn with_capacity(strings: usize, bytes: usize) -> Self {
+        let bytes = NonZeroUsize::new(bytes.max(1)).expect("bytes.max(1) is non-zero");
+        Self {
+            interner: ThreadedRodeo::with_capacity(Capacity::new(strings, bytes)),
+        }
     }
 
     /// Returns the existing handle when already interned, and [`IdString::EMPTY`] for "".
