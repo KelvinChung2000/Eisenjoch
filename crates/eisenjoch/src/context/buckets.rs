@@ -165,19 +165,48 @@ impl Context {
     }
 
     pub fn populate_bel_buckets(&mut self) {
-        let mut lists: FxHashMap<IdString, Vec<BelId>> = FxHashMap::default();
-        let admitted = |bel: &BelId| {
-            !self.prohibited_bels.contains(bel)
+        let chip_info = self.chipdb.chip_info();
+        let tile_insts = chip_info.tile_insts.get();
+
+        let mut lists: Vec<(IdString, Vec<BelId>)> = Vec::new();
+        let mut list_of: FxHashMap<IdString, usize> = FxHashMap::default();
+        let lists_of_type: Vec<Vec<usize>> = (0..self.chipdb.num_tile_types() as i32)
+            .map(|tile_type| {
+                let bels = self.chipdb.tile_type_by_index(tile_type).bels.get().iter();
+                bels.map(|bel| {
+                    let bucket = self
+                        .id_pool
+                        .intern(self.chipdb.constid_or_unknown(bel.bel_type));
+                    *list_of.entry(bucket).or_insert_with(|| {
+                        lists.push((bucket, Vec::new()));
+                        lists.len() - 1
+                    })
+                })
+                .collect()
+            })
+            .collect();
+
+        let admitted = |bel: BelId| {
+            !self.prohibited_bels.contains(&bel)
                 && self
                     .package
                     .as_ref()
-                    .is_none_or(|package| package.admits(&self.chipdb, *bel))
+                    .is_none_or(|package| package.admits(&self.chipdb, bel))
         };
-        for bel in self.chipdb.bels().filter(admitted) {
-            let bucket_id = self.id_pool.intern(self.chipdb.bel_type(bel));
-            lists.entry(bucket_id).or_default().push(bel);
+        for (tile, inst) in (0..).zip(tile_insts) {
+            for (index, &list) in (0..).zip(&lists_of_type[inst.tile_type as usize]) {
+                let bel = BelId::new(tile, index);
+                if admitted(bel) {
+                    lists[list].1.push(bel);
+                }
+            }
         }
-        self.bucket_bels = lists.into_iter().map(|(k, v)| (k, v.into())).collect();
+
+        self.bucket_bels = lists
+            .into_iter()
+            .filter(|(_, bels)| !bels.is_empty())
+            .map(|(bucket, bels)| (bucket, bels.into()))
+            .collect();
     }
 
     /// Populate the buckets unless that is done. They derive from the chipdb, the package and the

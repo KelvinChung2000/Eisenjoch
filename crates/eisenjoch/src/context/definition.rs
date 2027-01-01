@@ -1,5 +1,6 @@
 //! Context struct definition and constructor.
 
+use std::borrow::Cow;
 use std::sync::{Arc, OnceLock};
 
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -98,11 +99,13 @@ impl Context {
 /// Interns the chipdb's names in file order, so an id stored in the database, such as a timing
 /// `type_variant` or a pin name, is the pool's id. An unnamed entry takes a placeholder.
 fn chipdb_id_pool(chipdb: &ChipDb) -> IdStringPool {
-    let id_pool = IdStringPool::new();
-    for i in 1..chipdb.num_constids() as i32 {
-        let name = chipdb
-            .constid_str(i)
-            .map_or_else(|| format!("$unnamed_constid_{i}$"), str::to_owned);
+    let count = chipdb.num_constids();
+    let id_pool = IdStringPool::with_capacity(count, count.saturating_mul(16));
+    for i in 1..count as i32 {
+        let name = chipdb.constid_str(i).map_or_else(
+            || Cow::Owned(format!("$unnamed_constid_{i}$")),
+            Cow::Borrowed,
+        );
         let id = id_pool.intern(&name).index();
         assert_eq!(
             id, i,
