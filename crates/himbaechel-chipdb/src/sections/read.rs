@@ -14,6 +14,7 @@ pub(crate) struct SectionBody<'a> {
     file: Validator<'a>,
     root: Place<'static>,
     strings: Items<'a, RelSlice<u8>>,
+    cached_strings: Vec<Cell<Option<&'a str>>>,
     /// The bytes that lists can still take. No two lists of a section share bytes.
     unread: Cell<usize>,
 }
@@ -39,10 +40,12 @@ impl<'a> SectionBody<'a> {
         }
         let (_, prologue) = file.pointee::<Prologue>(&root, 0)?;
         let strings = file.slice(&field!(root, Prologue, strings), &prologue.strings)?;
+        let cached_strings = vec![Cell::new(None); strings.len()];
         Ok(Self {
             file,
             root,
             strings,
+            cached_strings,
             unread: Cell::new(at.len()),
         })
     }
@@ -59,16 +62,25 @@ impl<'a> SectionBody<'a> {
             .map(|(_, header)| header)
     }
 
-    pub(crate) fn list<T: FromBytes + KnownLayout + Immutable, U>(
+    pub(crate) fn slice<T: FromBytes + KnownLayout + Immutable>(
+        &self,
+        at: &Place<'_>,
+        records: &RelSlice<T>,
+    ) -> Result<Items<'a, T>, ChipDbError> {
+        let records = self.file.slice(at, records)?;
+        let unread = self.unread.get().checked_sub(size_of_val(records.items));
+        self.unread
+            .set(unread.ok_or_else(|| at.fault(Fault::SharedList))?);
+        Ok(records)
+    }
+
+    pub(crate) fn list<T: FromBytes + KnownLayout + Immutable + 'a, U>(
         &self,
         at: &Place<'_>,
         records: &RelSlice<T>,
         read: impl Fn(&Place<'_>, &T) -> Result<U, ChipDbError>,
     ) -> Result<Vec<U>, ChipDbError> {
-        let records = self.file.slice(at, records)?;
-        let unread = self.unread.get().checked_sub(size_of_val(records.items));
-        self.unread
-            .set(unread.ok_or_else(|| at.fault(Fault::SharedList))?);
+        let records = self.slice(at, records)?;
         records
             .sites(at)
             .map(|(at, record)| read(&at, record))
@@ -83,15 +95,30 @@ impl<'a> SectionBody<'a> {
         self.list(at, ids, |at, &id| self.text(at, id))
     }
 
-    pub(crate) fn text(&self, at: &Place<'_>, id: u32) -> Result<String, ChipDbError> {
+    pub(crate) fn text_str(&self, at: &Place<'_>, id: u32) -> Result<&'a str, ChipDbError> {
         let position = index(at, id.into(), self.strings.len())?;
+        if let Some(cached) = self.cached_strings[position].get() {
+            return Ok(cached);
+        }
         let strings_at = field!(self.root, Prologue, strings);
         let at = self.strings.site(&strings_at, position);
         let bytes = self.file.slice(&at, &self.strings.items[position])?.items;
-        match std::str::from_utf8(bytes) {
-            Ok(text) => Ok(text.to_owned()),
-            Err(_) => Err(at.fault(Fault::NotUtf8)),
-        }
+        let Ok(text) = std::str::from_utf8(bytes) else {
+            return Err(at.fault(Fault::NotUtf8));
+        };
+        self.cached_strings[position].set(Some(text));
+        Ok(text)
+    }
+
+    pub(crate) fn text(&self, at: &Place<'_>, id: u32) -> Result<String, ChipDbError> {
+        self.text_str(at, id).map(str::to_owned)
+    }
+
+    /// Borrow a string already validated by [`Self::text_str`].
+    pub(crate) fn validated_str(&self, id: u32) -> &'a str {
+        self.cached_strings[id as usize]
+            .get()
+            .expect("string was validated during structural check")
     }
 
     /// Indices into a table of `len` entries.

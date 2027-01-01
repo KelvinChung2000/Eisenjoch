@@ -373,7 +373,7 @@ impl WireToNodePod {
         zerocopy::transmute_ref!(self)
     }
 
-    #[inline(never)]
+    #[inline]
     fn chunked_node_ref(&self, wire: usize) -> Option<&RelNodeRefPod> {
         let chunk = self.chunks().get().get(wire / NodeRefChunkPod::WIRES)?;
         let refs = unsafe { &(*chunk.get()).refs };
@@ -387,6 +387,47 @@ impl WireToNodePod {
             FormatVersion::V6 | FormatVersion::V7 => self.refs().get().get(wire),
             FormatVersion::V8 | FormatVersion::V9 => self.chunked_node_ref(wire),
         }
+    }
+
+    /// Sound where [`RelSlice::get`] and every chunk pointer are validated.
+    #[inline]
+    pub(super) fn for_each_ref(
+        &self,
+        version: FormatVersion,
+        limit: Option<usize>,
+        mut visit: impl FnMut(usize, &RelNodeRefPod) -> bool,
+    ) -> bool {
+        match version {
+            FormatVersion::V6 | FormatVersion::V7 => {
+                let refs = self.refs().get();
+                let count = limit.map_or(refs.len(), |n| n.min(refs.len()));
+                for (index, node_ref) in refs[..count].iter().enumerate() {
+                    if !visit(index, node_ref) {
+                        return false;
+                    }
+                }
+            }
+            FormatVersion::V8 | FormatVersion::V9 => {
+                let chunks = self.chunks().get();
+                let mut index = 0usize;
+                for chunk in chunks {
+                    if limit.is_some_and(|n| index >= n) {
+                        break;
+                    }
+                    let refs = unsafe { &(*chunk.get()).refs };
+                    let take = limit.map_or(NodeRefChunkPod::WIRES, |n| {
+                        (n - index).min(NodeRefChunkPod::WIRES)
+                    });
+                    for node_ref in &refs[..take] {
+                        if !visit(index, node_ref) {
+                            return false;
+                        }
+                        index += 1;
+                    }
+                }
+            }
+        }
+        true
     }
 }
 

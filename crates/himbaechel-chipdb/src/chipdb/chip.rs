@@ -2,6 +2,7 @@
 
 use std::borrow::Cow;
 use std::ffi::CStr;
+use std::ops::Range;
 use std::sync::OnceLock;
 
 use memmap2::Mmap;
@@ -58,6 +59,11 @@ impl Backing {
     }
 }
 
+struct LazyFasm {
+    section: Range<usize>,
+    loaded: OnceLock<FasmSection>,
+}
+
 pub struct ChipDb {
     pub(super) backing: Backing,
     pub(super) chip_info: *const ChipInfoPod,
@@ -68,7 +74,7 @@ pub struct ChipDb {
     /// Built on first use. See [`ChipDb::global_network`].
     pub(super) global_network: OnceLock<rustc_hash::FxHashSet<WireId>>,
     pub(super) names: OnceLock<super::names::NameIndex>,
-    fasm: Option<FasmSection>,
+    fasm: Option<LazyFasm>,
     device: Option<DeviceSection>,
 }
 
@@ -125,7 +131,19 @@ impl ChipDb {
 
     /// The FASM names, for a database whose file has a FASM section.
     pub fn fasm(&self) -> Option<&FasmSection> {
-        self.fasm.as_ref()
+        self.fasm.as_ref().map(|fasm| {
+            fasm.loaded.get_or_init(|| {
+                let bytes = self.backing.bytes();
+                let known_ids = SectionReader::open(bytes, &fasm.section)
+                    .expect("FASM section was validated on open")
+                    .known_ids()
+                    .expect("FASM section known_ids were validated on open");
+                SectionReader::open(bytes, &fasm.section)
+                    .expect("FASM section was validated on open")
+                    .read(known_ids, self)
+                    .expect("FASM section was validated on open")
+            })
+        })
     }
 
     /// The facts of the device, for a database whose file has a device section.
@@ -145,7 +163,7 @@ impl ChipDb {
         let named = match sections.get(SectionKind::Fasm) {
             Some(section) => {
                 let known_ids = SectionReader::open(bytes, section)?.known_ids()?;
-                Some((section, known_ids))
+                Some((section.clone(), known_ids))
             }
             None => None,
         };
@@ -165,9 +183,13 @@ impl ChipDb {
             fasm: None,
             device: None,
         };
-        if let Some((section, known_ids)) = named {
-            let reader = SectionReader::open(chipdb.backing.bytes(), section)?;
-            chipdb.fasm = Some(reader.read(known_ids, &chipdb)?);
+        if let Some((section, _)) = named {
+            let reader = SectionReader::open(chipdb.backing.bytes(), &section)?;
+            reader.validate(&chipdb)?;
+            chipdb.fasm = Some(LazyFasm {
+                section,
+                loaded: OnceLock::new(),
+            });
         }
         if let Some(section) = sections.get(SectionKind::Device) {
             let device = device_section::read(chipdb.backing.bytes(), section, &chipdb)?;

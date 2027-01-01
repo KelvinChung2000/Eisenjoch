@@ -142,7 +142,7 @@ impl ChipDb {
         }
     }
 
-    fn constid_or_unknown(&self, index: i32) -> &str {
+    pub fn constid_or_unknown(&self, index: i32) -> &str {
         self.constid_str(index).unwrap_or("<unknown>")
     }
 
@@ -246,14 +246,12 @@ impl ChipDb {
     #[inline]
     pub fn rel_tile(&self, base: i32, dx: i32, dy: i32) -> i32 {
         let w = self.width();
-        let x = base % w;
-        let y = base / w;
         if dx == i32::from(RelNodeRefPod::MODE_ROW_CONST) {
-            y * w
+            (base / w) * w
         } else if dx == i32::from(RelNodeRefPod::MODE_GLB_CONST) {
             0
         } else {
-            (x + dx) + (y + dy) * w
+            base + dx + dy * w
         }
     }
 
@@ -298,6 +296,20 @@ impl ChipDb {
         let shape = self.tile_shape(wire.tile());
         let index = wire.index() as usize;
         shape.wire_to_node.node_ref(self.version, index)
+    }
+
+    /// Calls `visit` for each wire of `tile` that has an entry in its routing shape, in wire order.
+    /// Wires past the last visited index are tile-local.
+    #[inline]
+    pub fn tile_node_refs_cb(&self, tile: i32, mut visit: impl FnMut(i32, &RelNodeRefPod)) {
+        let count = self.tile_type(tile).wires.len();
+        let shape = self.tile_shape(tile);
+        shape
+            .wire_to_node
+            .for_each_ref(self.version, Some(count), |index, node_ref| {
+                visit(index as i32, node_ref);
+                true
+            });
     }
 
     #[inline]
@@ -516,14 +528,16 @@ impl ChipDb {
         Some(self.node_shape(Self::node_shape_idx(node_ref)))
     }
 
-    /// Matches C++ `uint16_t(dy) | (uint32_t(wire) << 16)`.
-    pub(super) fn node_shape_idx(node_ref: &RelNodeRefPod) -> u32 {
+    /// The index of the shape that a root entry names. Matches C++
+    /// `uint16_t(dy) | (uint32_t(wire) << 16)`.
+    #[inline]
+    pub fn node_shape_idx(node_ref: &RelNodeRefPod) -> u32 {
         u32::from(node_ref.dy as u16) | (u32::from(node_ref.wire) << 16)
     }
 
     /// The root of the node of `wire`, whose own reference `node_ref` leads there.
     #[inline]
-    fn member_root(&self, wire: WireId, node_ref: &RelNodeRefPod) -> WireId {
+    pub fn member_root(&self, wire: WireId, node_ref: &RelNodeRefPod) -> WireId {
         let (dx, dy) = (i32::from(node_ref.dx_mode), i32::from(node_ref.dy));
         WireId::new(self.rel_tile(wire.tile(), dx, dy), i32::from(node_ref.wire))
     }

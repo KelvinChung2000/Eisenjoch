@@ -1,7 +1,7 @@
 use std::mem::offset_of;
 use std::ops::Range;
 
-use super::check::check;
+use super::check::check_records;
 use super::model::{
     Bit, FasmSection, Feature, Lut, LutOutput, Pin, Pip, Setting, SettingKind, Site, Tile, TileType,
 };
@@ -12,7 +12,7 @@ use super::records::{
 };
 use super::SECTION_VERSION;
 use crate::chipdb::validate::{field, Site as Place};
-use crate::chipdb::{ChipDb, ChipDbError, Fault};
+use crate::chipdb::{ChipDb, ChipDbError, Fault, RelSlice};
 use crate::sections::{decode, item, optional, SectionBody, SectionKind, ABSENT};
 
 pub(crate) struct SectionReader<'a> {
@@ -35,7 +35,27 @@ impl<'a> SectionReader<'a> {
         )
     }
 
-    /// `known_ids` is the result of [`SectionReader::known_ids`], which building `chipdb` needed.
+    /// Check every record, string and semantic rule directly in the backing bytes without
+    /// allocating an owned [`FasmSection`].
+    pub(crate) fn validate(&self, chipdb: &ChipDb) -> Result<(), ChipDbError> {
+        let at = self.body.root();
+        let tile_types_at = field!(at, Header, tile_types);
+        let tile_types = self.body.slice(&tile_types_at, &self.header.tile_types)?;
+        for (site, record) in tile_types.sites(&tile_types_at) {
+            self.validate_tile_type(&site, record, chipdb)?;
+        }
+        let parts_at = field!(at, Header, parts);
+        let parts = self.validate_texts(&parts_at, &self.header.parts)?;
+        let tiles_at = field!(at, Header, tiles);
+        let tiles = self.body.slice(&tiles_at, &self.header.tiles)?;
+        for (site, record) in tiles.sites(&tiles_at) {
+            self.validate_tile(&site, record, tile_types.len())?;
+        }
+        check_records(&self.body, parts, tiles.items, tile_types.items, chipdb)?;
+        Ok(())
+    }
+
+    /// Materialise an already-validated section into an owned [`FasmSection`].
     pub(crate) fn read(
         &self,
         known_ids: Vec<String>,
@@ -47,7 +67,7 @@ impl<'a> SectionReader<'a> {
             &self.header.tile_types,
             |at, record| self.tile_type(at, record, chipdb),
         )?;
-        let section = FasmSection {
+        Ok(FasmSection {
             known_ids,
             parts: self
                 .body
@@ -58,9 +78,199 @@ impl<'a> SectionReader<'a> {
                 |at, record| self.tile(at, record, tile_types.len()),
             )?,
             tile_types,
-        };
-        check(&section, chipdb)?;
-        Ok(section)
+        })
+    }
+
+    fn validate_texts(&self, at: &Place<'_>, ids: &RelSlice<u32>) -> Result<usize, ChipDbError> {
+        let ids = self.body.slice(at, ids)?;
+        for (site, &id) in ids.sites(at) {
+            self.body.text_str(&site, id)?;
+        }
+        Ok(ids.len())
+    }
+
+    fn validate_items(
+        &self,
+        at: &Place<'_>,
+        indices: &RelSlice<u32>,
+        len: usize,
+    ) -> Result<usize, ChipDbError> {
+        let indices = self.body.slice(at, indices)?;
+        for (site, &value) in indices.sites(at) {
+            item(&site, value, len)?;
+        }
+        Ok(indices.len())
+    }
+
+    fn validate_tile(
+        &self,
+        at: &Place<'_>,
+        record: &TileRecord,
+        tile_types: usize,
+    ) -> Result<(), ChipDbError> {
+        self.body
+            .text_str(&field!(at, TileRecord, name), record.name)?;
+        item(
+            &field!(at, TileRecord, tile_type),
+            record.tile_type,
+            tile_types,
+        )?;
+        self.validate_texts(&field!(at, TileRecord, sites), &record.sites)?;
+        Ok(())
+    }
+
+    fn validate_tile_type(
+        &self,
+        at: &Place<'_>,
+        record: &TileTypeRecord,
+        chipdb: &ChipDb,
+    ) -> Result<(), ChipDbError> {
+        let chip_type = item(
+            &field!(at, TileTypeRecord, chip_type),
+            record.chip_type,
+            chipdb.num_tile_types(),
+        )?;
+        let wires = chipdb.tile_type_by_index(chip_type as i32).wires.len();
+        let features_at = field!(at, TileTypeRecord, features);
+        let features = self.body.slice(&features_at, &record.features)?;
+        for (site, feature) in features.sites(&features_at) {
+            self.validate_feature(&site, feature)?;
+        }
+        let sites_at = field!(at, TileTypeRecord, sites);
+        let sites = self.body.slice(&sites_at, &record.sites)?;
+        for (site, site_record) in sites.sites(&sites_at) {
+            self.validate_site(&site, site_record, wires, features.len())?;
+        }
+        let pips_at = field!(at, TileTypeRecord, pips);
+        let pips = self.body.slice(&pips_at, &record.pips)?;
+        for (site, pip) in pips.sites(&pips_at) {
+            self.validate_pip(&site, pip, sites.len(), features.len())?;
+        }
+        Ok(())
+    }
+
+    fn validate_pip(
+        &self,
+        at: &Place<'_>,
+        record: &PipRecord,
+        sites: usize,
+        features: usize,
+    ) -> Result<(), ChipDbError> {
+        let kind = decode(&field!(at, PipRecord, kind), &PIP_KINDS, record.kind.into())?;
+        let elsewhere = decode(
+            &field!(at, PipRecord, elsewhere),
+            &FLAGS,
+            record.elsewhere.into(),
+        )?;
+        let through = optional(&field!(at, PipRecord, through), record.through, sites)?;
+        let feature = optional(&field!(at, PipRecord, feature), record.feature, features)?;
+        let needs = self.validate_items(&field!(at, PipRecord, needs), &record.needs, features)?;
+        if kind.is_none() && (elsewhere || through.is_some() || feature.is_some() || needs > 0) {
+            return Err(at.fault(Fault::NamedInternalPip));
+        }
+        Ok(())
+    }
+
+    fn validate_site(
+        &self,
+        at: &Place<'_>,
+        record: &SiteRecord,
+        wires: usize,
+        features: usize,
+    ) -> Result<(), ChipDbError> {
+        self.body
+            .text_str(&field!(at, SiteRecord, site_type), record.site_type)?;
+        if record.prefix != ABSENT {
+            self.body
+                .text_str(&field!(at, SiteRecord, prefix), record.prefix)?;
+        }
+        let pins_at = field!(at, SiteRecord, pins);
+        for (site, pin) in self.body.slice(&pins_at, &record.pins)?.sites(&pins_at) {
+            self.body
+                .text_str(&field!(site, PinRecord, name), pin.name)?;
+            item(&field!(site, PinRecord, wire), pin.wire, wires)?;
+            decode(
+                &field!(site, PinRecord, direction),
+                &DIRECTIONS,
+                pin.direction.into(),
+            )?;
+            decode(
+                &field!(site, PinRecord, constant),
+                &CONSTANTS,
+                pin.constant.into(),
+            )?;
+        }
+        let luts_at = field!(at, SiteRecord, luts);
+        for (site, lut) in self.body.slice(&luts_at, &record.luts)?.sites(&luts_at) {
+            self.validate_lut(&site, lut, features)?;
+        }
+        let settings_at = field!(at, SiteRecord, settings);
+        for (site, setting) in self
+            .body
+            .slice(&settings_at, &record.settings)?
+            .sites(&settings_at)
+        {
+            self.validate_setting(&site, setting, features)?;
+        }
+        Ok(())
+    }
+
+    fn validate_lut(
+        &self,
+        at: &Place<'_>,
+        record: &LutRecord,
+        features: usize,
+    ) -> Result<(), ChipDbError> {
+        self.body
+            .text_str(&field!(at, LutRecord, name), record.name)?;
+        item(&field!(at, LutRecord, init), record.init, features)?;
+        let outputs_at = field!(at, LutRecord, outputs);
+        for (site, output) in self
+            .body
+            .slice(&outputs_at, &record.outputs)?
+            .sites(&outputs_at)
+        {
+            self.body
+                .text_str(&field!(site, LutOutputRecord, name), output.name)?;
+            self.validate_texts(&field!(site, LutOutputRecord, inputs), &output.inputs)?;
+        }
+        Ok(())
+    }
+
+    fn validate_setting(
+        &self,
+        at: &Place<'_>,
+        record: &SettingRecord,
+        features: usize,
+    ) -> Result<(), ChipDbError> {
+        self.body
+            .text_str(&field!(at, SettingRecord, name), record.name)?;
+        let word = optional(&field!(at, SettingRecord, word), record.word, features)?;
+        let options_at = field!(at, SettingRecord, options);
+        let options = self.body.slice(&options_at, &record.options)?;
+        for (site, option) in options.sites(&options_at) {
+            self.body
+                .text_str(&field!(site, OptionRecord, name), option.name)?;
+            self.validate_items(
+                &field!(site, OptionRecord, features),
+                &option.features,
+                features,
+            )?;
+        }
+        if word.is_some() && !options.items.is_empty() {
+            return Err(at.fault(Fault::WordWithOptions));
+        }
+        Ok(())
+    }
+
+    fn validate_feature(&self, at: &Place<'_>, record: &FeatureRecord) -> Result<(), ChipDbError> {
+        self.body
+            .text_str(&field!(at, FeatureRecord, name), record.name)?;
+        let bits_at = field!(at, FeatureRecord, bits);
+        for (site, bit) in self.body.slice(&bits_at, &record.bits)?.sites(&bits_at) {
+            decode(&field!(site, BitRecord, value), &FLAGS, bit.value)?;
+        }
+        Ok(())
     }
 
     fn tile(

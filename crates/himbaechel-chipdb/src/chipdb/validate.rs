@@ -406,11 +406,16 @@ impl<'a> Validator<'a> {
             validator: self,
             version,
             grid,
+            min_tile_wires: tiles.iter().map(|tile| tile.wires).min().unwrap_or(0),
             tiles,
             shapes_at,
             shapes,
             node_shapes_at,
             node_shapes,
+            node_bounds: node_members
+                .iter()
+                .map(|members| NodeBounds::of(members.items))
+                .collect(),
             node_members,
         };
         fabric.check_nodes()
@@ -585,30 +590,212 @@ struct Tile {
     shape: usize,
 }
 
+#[derive(Clone, Copy)]
+enum NodeBounds {
+    Empty,
+    Regular {
+        min_dx: i32,
+        max_dx: i32,
+        min_dy: i32,
+        max_dy: i32,
+        max_wire: usize,
+    },
+    Special,
+}
+
+impl NodeBounds {
+    fn of(members: &[RelTileWireRefPod]) -> Self {
+        if members.is_empty() {
+            return Self::Empty;
+        }
+        let mut min_dx = i32::MAX;
+        let mut max_dx = i32::MIN;
+        let mut min_dy = i32::MAX;
+        let mut max_dy = i32::MIN;
+        let mut max_wire = 0usize;
+        for member in members {
+            let dx = member.dx;
+            if dx == RelNodeRefPod::MODE_ROW_CONST
+                || dx == RelNodeRefPod::MODE_GLB_CONST
+                || member.wire < 0
+            {
+                return Self::Special;
+            }
+            let dx = i32::from(dx);
+            let dy = i32::from(member.dy);
+            min_dx = min_dx.min(dx);
+            max_dx = max_dx.max(dx);
+            min_dy = min_dy.min(dy);
+            max_dy = max_dy.max(dy);
+            max_wire = max_wire.max(member.wire as usize);
+        }
+        Self::Regular {
+            min_dx,
+            max_dx,
+            min_dy,
+            max_dy,
+            max_wire,
+        }
+    }
+}
+
 struct Fabric<'a, 'p> {
     validator: &'p Validator<'a>,
     version: FormatVersion,
     grid: Grid,
+    min_tile_wires: usize,
     tiles: Vec<Tile>,
     shapes_at: Site<'p>,
     shapes: Items<'a, TileRoutingShapePod>,
     node_shapes_at: Site<'p>,
     node_shapes: Items<'a, NodeShapePod>,
+    node_bounds: Vec<NodeBounds>,
     node_members: Vec<Items<'a, RelTileWireRefPod>>,
 }
 
+const PARALLEL_TILE_THRESHOLD: usize = 256;
+
 impl Fabric<'_, '_> {
     fn check_nodes(&self) -> Result<(), ChipDbError> {
-        for (tile, entry) in self.tiles.iter().enumerate() {
-            let xy = (tile % self.grid.width, tile / self.grid.width);
-            let shape_at = self.shapes.site(&self.shapes_at, entry.shape);
-            let shape = &self.shapes.items[entry.shape];
-            self.validator
-                .node_refs(&shape_at, shape, self.version, |at, refs| {
-                    self.check_refs(at, &refs, xy)
-                })?;
+        let cores = std::thread::available_parallelism().map_or(1, usize::from);
+        let first_bad = if self.tiles.len() < PARALLEL_TILE_THRESHOLD || cores <= 1 {
+            self.find_bad_tile(0..self.tiles.len())
+        } else {
+            let step = self.tiles.len().div_ceil(cores);
+            std::thread::scope(|scope| {
+                let mut handles = Vec::with_capacity(cores - 1);
+                let mut start = 0;
+                for _ in 1..cores {
+                    let end = (start + step).min(self.tiles.len());
+                    if start >= end {
+                        break;
+                    }
+                    handles.push(scope.spawn(move || self.find_bad_tile(start..end)));
+                    start = end;
+                }
+                let mut earliest = self.find_bad_tile(start..self.tiles.len());
+                for handle in handles {
+                    if let Some(tile) = handle.join().expect("node validator worker finishes") {
+                        earliest = Some(earliest.map_or(tile, |cur| cur.min(tile)));
+                    }
+                }
+                earliest
+            })
+        };
+        first_bad.map_or(Ok(()), |tile| Err(self.fault_in(tile)))
+    }
+
+    fn find_bad_tile(&self, tiles: std::ops::Range<usize>) -> Option<usize> {
+        let width = self.grid.width;
+        let mut x = tiles.start % width;
+        let mut y = tiles.start / width;
+        for tile in tiles {
+            if !self.check_tile_fast(tile, x, y) {
+                return Some(tile);
+            }
+            x += 1;
+            if x == width {
+                x = 0;
+                y += 1;
+            }
         }
-        Ok(())
+        None
+    }
+
+    fn check_tile_fast(&self, tile: usize, x: usize, y: usize) -> bool {
+        let shape = &self.shapes.items[self.tiles[tile].shape];
+        shape
+            .wire_to_node
+            .for_each_ref(self.version, None, |_, node_ref| match node_ref.dx_mode {
+                RelNodeRefPod::MODE_TILE_WIRE => true,
+                RelNodeRefPod::MODE_IS_ROOT => self.check_root_fast(tile, x, y, node_ref),
+                _ => self.check_member_fast(x, y, node_ref),
+            })
+    }
+
+    fn check_root_fast(&self, tile: usize, x: usize, y: usize, node_ref: &RelNodeRefPod) -> bool {
+        let node = ChipDb::node_shape_idx(node_ref) as usize;
+        let Some(&bounds) = self.node_bounds.get(node) else {
+            return false;
+        };
+        match bounds {
+            NodeBounds::Empty => true,
+            NodeBounds::Regular {
+                min_dx,
+                max_dx,
+                min_dy,
+                max_dy,
+                max_wire,
+            } => {
+                let (w, h) = (self.grid.width as i64, self.grid.height as i64);
+                let (x, y) = (x as i64, y as i64);
+                if x + i64::from(min_dx) < 0
+                    || x + i64::from(max_dx) >= w
+                    || y + i64::from(min_dy) < 0
+                    || y + i64::from(max_dy) >= h
+                {
+                    return false;
+                }
+                if max_wire < self.min_tile_wires {
+                    return true;
+                }
+                let width = self.grid.width as isize;
+                let base = tile as isize;
+                self.node_members[node].items.iter().all(|member| {
+                    let target =
+                        (base + isize::from(member.dx) + isize::from(member.dy) * width) as usize;
+                    (member.wire as usize) < self.tiles[target].wires
+                })
+            }
+            NodeBounds::Special => self.check_root_special(x, y, node),
+        }
+    }
+
+    fn check_root_special(&self, x: usize, y: usize, node: usize) -> bool {
+        let (w, h) = (self.grid.width, self.grid.height);
+        self.node_members[node].items.iter().all(|member| {
+            let Some(target) = relative_fast(x, y, w, h, member.dx, member.dy) else {
+                return false;
+            };
+            usize::try_from(member.wire).is_ok_and(|wire| wire < self.tiles[target].wires)
+        })
+    }
+
+    #[inline]
+    fn check_member_fast(&self, x: usize, y: usize, node_ref: &RelNodeRefPod) -> bool {
+        let Some(target) = relative_fast(
+            x,
+            y,
+            self.grid.width,
+            self.grid.height,
+            node_ref.dx_mode,
+            node_ref.dy,
+        ) else {
+            return false;
+        };
+        let target = &self.tiles[target];
+        let wire = usize::from(node_ref.wire);
+        if wire >= target.wires {
+            return false;
+        }
+        let wire_to_node = &self.shapes.items[target.shape].wire_to_node;
+        matches!(
+            wire_to_node.node_ref(self.version, wire),
+            Some(root) if root.dx_mode == RelNodeRefPod::MODE_IS_ROOT
+        )
+    }
+
+    #[cold]
+    fn fault_in(&self, tile: usize) -> ChipDbError {
+        let entry = &self.tiles[tile];
+        let xy = (tile % self.grid.width, tile / self.grid.width);
+        let shape_at = self.shapes.site(&self.shapes_at, entry.shape);
+        let shape = &self.shapes.items[entry.shape];
+        self.validator
+            .node_refs(&shape_at, shape, self.version, |at, refs| {
+                self.check_refs(at, &refs, xy)
+            })
+            .expect_err("both checks of a tile agree that it has a fault")
     }
 
     fn check_refs(
@@ -671,6 +858,19 @@ impl Fabric<'_, '_> {
         match root.map(|root| root.dx_mode) {
             Some(RelNodeRefPod::MODE_IS_ROOT) => Ok(()),
             _ => Err(at.fault(Fault::NotNodeRoot)),
+        }
+    }
+}
+
+#[inline]
+fn relative_fast(x: usize, y: usize, w: usize, h: usize, dx: i16, dy: i16) -> Option<usize> {
+    match dx {
+        RelNodeRefPod::MODE_ROW_CONST => Some(y * w),
+        RelNodeRefPod::MODE_GLB_CONST => Some(0),
+        _ => {
+            let tx = usize::try_from(x as i64 + i64::from(dx)).ok()?;
+            let ty = usize::try_from(y as i64 + i64::from(dy)).ok()?;
+            (tx < w && ty < h).then_some(ty * w + tx)
         }
     }
 }
